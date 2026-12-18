@@ -247,7 +247,7 @@ fun ModelPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("モデルを選択") },
+        title = { Text("选择模型") },
         text = {
             LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                 items(models) { model ->
@@ -274,7 +274,7 @@ fun ModelPickerDialog(
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 
@@ -288,7 +288,7 @@ fun ThinkingLevelPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("思考レベル") },
+        title = { Text("思考等级") },
         text = {
             Column {
                 for (level in levels) {
@@ -305,7 +305,7 @@ fun ThinkingLevelPickerDialog(
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 
@@ -385,7 +385,7 @@ fun AskCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = onCancel) { Text("キャンセル") }
+                TextButton(onClick = onCancel) { Text("取消") }
                 Button(
                     onClick = {
                         val answers = request.questions.mapNotNull { question ->
@@ -397,7 +397,7 @@ fun AskCard(
                         onSubmit(answers)
                     },
                     modifier = Modifier.padding(start = 8.dp),
-                ) { Text("送信") }
+                ) { Text("发送") }
             }
         }
     }
@@ -434,7 +434,7 @@ fun DialogCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = onCancel) { Text("キャンセル") }
+                        TextButton(onClick = onCancel) { Text("取消") }
                     }
                 }
                 "input" -> {
@@ -448,11 +448,11 @@ fun DialogCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = onCancel) { Text("キャンセル") }
+                        TextButton(onClick = onCancel) { Text("取消") }
                         Button(
                             onClick = { onAnswer(input) },
                             modifier = Modifier.padding(start = 8.dp),
-                        ) { Text("送信") }
+                        ) { Text("发送") }
                     }
                 }
                 else -> {
@@ -461,15 +461,15 @@ fun DialogCard(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        TextButton(onClick = onCancel) { Text("キャンセル") }
+                        TextButton(onClick = onCancel) { Text("取消") }
                         OutlinedButton(
                             onClick = { onAnswer(false) },
                             modifier = Modifier.padding(start = 8.dp),
-                        ) { Text("いいえ") }
+                        ) { Text("否") }
                         Button(
                             onClick = { onAnswer(true) },
                             modifier = Modifier.padding(start = 8.dp),
-                        ) { Text("はい") }
+                        ) { Text("是") }
                     }
                 }
             }

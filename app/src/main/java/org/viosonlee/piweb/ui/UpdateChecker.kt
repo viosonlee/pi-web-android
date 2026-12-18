@@ -67,8 +67,8 @@ private suspend fun downloadApk(context: Context, url: String, onProgress: (Floa
         val client = OkHttpClient()
         val request = Request.Builder().url(url).build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("ダウンロード失敗: HTTP ${response.code}")
-            val body = response.body ?: throw IllegalStateException("空のレスポンス")
+            if (!response.isSuccessful) throw IllegalStateException("下载失败：HTTP ${response.code}")
+            val body = response.body ?: throw IllegalStateException("空响应")
             val total = body.contentLength()
             val file = File(context.cacheDir, "pi-web-android-update.apk")
             body.byteStream().use { input ->
@@ -118,7 +118,7 @@ fun AutoUpdateCheck() {
     val info = update ?: return
     AlertDialog(
         onDismissRequest = { if (!downloading) update = null },
-        title = { Text("新しいバージョン ${info.tag}") },
+        title = { Text("新版本 ${info.tag}") },
         text = {
             Column {
                 if (info.notes.isNotBlank()) Text(info.notes.take(500))
@@ -145,10 +145,10 @@ fun AutoUpdateCheck() {
                         downloading = false
                     }
                 },
-            ) { Text(if (downloading) "ダウンロード中" else "更新する") }
+            ) { Text(if (downloading) "下载中" else "立即更新") }
         },
         dismissButton = {
-            TextButton(enabled = !downloading, onClick = { update = null }) { Text("後で") }
+            TextButton(enabled = !downloading, onClick = { update = null }) { Text("稍后") }
         },
     )
 }

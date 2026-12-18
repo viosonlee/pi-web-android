@@ -88,14 +88,14 @@ import org.viosonlee.piweb.api.updatePackage
 
 private enum class ManagePage(val title: String) {
     MENU("管理"),
-    STATUS("サーバー状態"),
-    MACHINES("リモートマシン"),
-    PROJECTS("プロジェクト管理"),
-    PLUGINS("プラグイン"),
-    PACKAGES("Pi パッケージ"),
-    CONFIG("設定"),
-    AUTH("モデルプロバイダ認証"),
-    NOTICES("サーバー通知"),
+    STATUS("服务器状态"),
+    MACHINES("远程机器"),
+    PROJECTS("项目管理"),
+    PLUGINS("插件"),
+    PACKAGES("Pi 包"),
+    CONFIG("设置"),
+    AUTH("模型供应商认证"),
+    NOTICES("服务器通知"),
 }
 
 @Composable
@@ -107,7 +107,7 @@ fun ManageScreen(client: PiWebClient, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("← 戻る") }
+                TextButton(onClick = onBack) { Text("← 返回") }
                 Text("管理", fontSize = 22.sp, fontWeight = FontWeight.Bold)
             }
             for (entry in ManagePage.entries) {
@@ -146,7 +146,7 @@ private fun PageScaffold(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
-            if (onReload != null) TextButton(onClick = onReload) { Text("更新") }
+            if (onReload != null) TextButton(onClick = onReload) { Text("刷新") }
         }
         content()
     }
@@ -162,7 +162,7 @@ private fun LoadingBox() {
 @Composable
 private fun ErrorText(error: String?) {
     if (error != null) {
-        Text("エラー: $error", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        Text("错误：$error", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
     }
 }
 
@@ -178,7 +178,7 @@ private fun ConfirmDialog(
         title = { Text(title) },
         text = { Text(body) },
         confirmButton = { TextButton(onClick = onConfirm) { Text("実行") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("キャンセル") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -215,7 +215,7 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
         loading = false
     }
 
-    PageScaffold("サーバー状態", onBack, onReload = { reload++ }) {
+    PageScaffold("服务器状态", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -226,14 +226,14 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                     item {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
-                                KeyValueRow("パッケージ", current.packageName)
+                                KeyValueRow("包", current.packageName)
                                 KeyValueRow("生成時刻", current.generatedAt)
-                                KeyValueRow("最新バージョン", current.latestVersion)
+                                KeyValueRow("最新版本", current.latestVersion)
                                 KeyValueRow(
-                                    "更新",
-                                    if (current.updateAvailable) "更新あり" else "最新",
+                                    "刷新",
+                                    if (current.updateAvailable) "有更新" else "最新",
                                 )
-                                KeyValueRow("リリース確認エラー", current.releaseError)
+                                KeyValueRow("版本检查错误", current.releaseError)
                             }
                         }
                     }
@@ -242,19 +242,19 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(14.dp)) {
                                     Text(component.label, fontWeight = FontWeight.Bold)
-                                    KeyValueRow("コンポーネント", component.component)
-                                    KeyValueRow("実行バージョン", component.runtimeVersion)
-                                    KeyValueRow("導入バージョン", component.installedVersion)
-                                    KeyValueRow("Pi バージョン", component.piVersion)
+                                    KeyValueRow("组件", component.component)
+                                    KeyValueRow("运行版本", component.runtimeVersion)
+                                    KeyValueRow("已安装版本", component.installedVersion)
+                                    KeyValueRow("Pi 版本", component.piVersion)
                                     KeyValueRow(
-                                        "状態",
+                                        "状态",
                                         when {
                                             !component.available -> "利用不可"
-                                            component.stale -> "古い（再起動が必要）"
+                                            component.stale -> "旧版（需要重启）"
                                             else -> "正常"
                                         },
                                     )
-                                    KeyValueRow("エラー", component.error)
+                                    KeyValueRow("错误", component.error)
                                 }
                             }
                         }
@@ -322,7 +322,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
         }
     }
 
-    PageScaffold("リモートマシン", onBack, onReload = { reload++ }) {
+    PageScaffold("远程机器", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -335,8 +335,8 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                             KeyValueRow("ID", machine.id)
                             KeyValueRow("種別", machine.kind)
                             KeyValueRow("URL", machine.baseUrl)
-                            KeyValueRow("状態", machine.status)
-                            KeyValueRow("状態メッセージ", machine.statusMessage)
+                            KeyValueRow("状态", machine.status)
+                            KeyValueRow("状态消息", machine.statusMessage)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
                                     scope.launch {
@@ -367,7 +367,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                                         renameText = machine.name
                                     }) { Text("改名") }
                                     OutlinedButton(onClick = { deleteTarget = machine }) {
-                                        Text("削除")
+                                        Text("删除")
                                     }
                                 }
                             }
@@ -379,20 +379,20 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                 }
                 item {
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    Text("マシン追加", fontWeight = FontWeight.Bold)
+                    Text("添加机器", fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = newName, onValueChange = { newName = it },
-                        label = { Text("名前") }, singleLine = true,
+                        label = { Text("名称") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     OutlinedTextField(
                         value = newBaseUrl, onValueChange = { newBaseUrl = it },
-                        label = { Text("ベース URL") }, singleLine = true,
+                        label = { Text("基础 URL") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     OutlinedTextField(
                         value = newToken, onValueChange = { newToken = it },
-                        label = { Text("トークン（任意）") }, singleLine = true,
+                        label = { Text("令牌（可选）") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     Button(
@@ -406,7 +406,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                                 newToken = ""
                             }
                         },
-                    ) { Text("追加") }
+                    ) { Text("添加") }
                 }
             }
         }
@@ -414,8 +414,8 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
 
     deleteTarget?.let { target ->
         ConfirmDialog(
-            title = "マシン削除",
-            body = "${target.name} を削除しますか？",
+            title = "删除机器",
+            body = "删除 ${target.name}？",
             onConfirm = {
                 deleteTarget = null
                 runAction { client.deleteMachine(target.id) }
@@ -426,11 +426,11 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("マシン改名") },
+            title = { Text("机器改名") },
             text = {
                 OutlinedTextField(
                     value = renameText, onValueChange = { renameText = it },
-                    label = { Text("新しい名前") }, singleLine = true,
+                    label = { Text("新名称") }, singleLine = true,
                 )
             },
             confirmButton = {
@@ -440,7 +440,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                 }) { Text("保存") }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("キャンセル") }
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
             },
         )
     }
@@ -474,7 +474,7 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
         loading = false
     }
 
-    PageScaffold("プロジェクト管理", onBack, onReload = { reload++ }) {
+    PageScaffold("项目管理", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -492,9 +492,9 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                                             .onSuccess { settingsText = it.toString(2) }
                                             .onFailure { error = it.message }
                                     }
-                                }) { Text("設定") }
+                                }) { Text("设置") }
                                 OutlinedButton(onClick = { closeTarget = project }) {
-                                    Text("閉じる")
+                                    Text("关闭")
                                 }
                             }
                         }
@@ -507,10 +507,10 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                 }
                 item {
                     HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                    Text("プロジェクト追加", fontWeight = FontWeight.Bold)
+                    Text("添加项目", fontWeight = FontWeight.Bold)
                     OutlinedTextField(
                         value = newPath, onValueChange = { newPath = it },
-                        label = { Text("パス") }, singleLine = true,
+                        label = { Text("路径") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     Row(
@@ -528,7 +528,7 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                             }
                         }) { Text("候補検索") }
                         Checkbox(checked = createDir, onCheckedChange = { createDir = it })
-                        Text("無ければ作成", fontSize = 13.sp)
+                        Text("不存在则创建", fontSize = 13.sp)
                     }
                     OutlinedTextField(
                         value = newName, onValueChange = { newName = it },
@@ -549,7 +549,7 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                                 }.onFailure { error = it.message }
                             }
                         },
-                    ) { Text("追加") }
+                    ) { Text("添加") }
                 }
                 items(suggestions) { suggestion ->
                     Text(
@@ -567,8 +567,8 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
 
     closeTarget?.let { target ->
         ConfirmDialog(
-            title = "プロジェクトを閉じる",
-            body = "${target.name} を閉じますか？ファイルは削除されません。",
+            title = "关闭项目",
+            body = "关闭 ${target.name}？文件不会被删除。",
             onConfirm = {
                 closeTarget = null
                 scope.launch {
@@ -617,7 +617,7 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
         }
     }
 
-    PageScaffold("プラグイン", onBack, onReload = { reload++ }) {
+    PageScaffold("插件", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -627,10 +627,10 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
                 if (current != null) {
                     item {
                         KeyValueRow("runtime 状態", current.runtimeStatus)
-                        KeyValueRow("runtime メッセージ", current.runtimeMessage)
+                        KeyValueRow("runtime 消息", current.runtimeMessage)
                         if (current.restartRequired) {
                             Text(
-                                "再起動が必要です",
+                                "需要重启",
                                 color = MaterialTheme.colorScheme.error,
                                 fontSize = 13.sp,
                             )
@@ -656,20 +656,20 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
                                         onCheckedChange = { togglePlugin(plugin.id, it) },
                                     )
                                 }
-                                KeyValueRow("サーバー状態", plugin.serverState)
-                                KeyValueRow("メッセージ", plugin.serverMessage)
+                                KeyValueRow("服务器状态", plugin.serverState)
+                                KeyValueRow("消息", plugin.serverMessage)
                                 if (plugin.conflict) {
                                     Text(
-                                        "ID 競合あり",
+                                        "ID 冲突",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.error,
                                     )
                                 }
                                 if (!plugin.discovered) {
-                                    Text("未発見（旧スナップショットのみ）", fontSize = 12.sp)
+                                    Text("未发现（只有旧快照）", fontSize = 12.sp)
                                 }
                                 if (plugin.restartRequired) {
-                                    Text("再起動が必要", fontSize = 12.sp)
+                                    Text("需要重启", fontSize = 12.sp)
                                 }
                             }
                         }
@@ -714,7 +714,7 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
         }
     }
 
-    PageScaffold("Pi パッケージ", onBack, onReload = { reload++ }) {
+    PageScaffold("Pi 包", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (busy) Text("実行中…", fontSize = 13.sp)
         if (loading) {
@@ -729,7 +729,7 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
                     ) {
                         OutlinedTextField(
                             value = newSource, onValueChange = { newSource = it },
-                            label = { Text("インストール元（npm: / git: / パス）") },
+                            label = { Text("安装来源（npm: / git: / 路径）") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -746,27 +746,27 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
                         enabled = !busy,
                         modifier = Modifier.padding(top = 8.dp),
                         onClick = { runAction { client.updatePackage(null) } },
-                    ) { Text("全て更新") }
+                    ) { Text("全部更新") }
                 }
                 if (current != null) {
                     items(current.packages) { pkg ->
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
                                 Text(pkg.source, fontWeight = FontWeight.Bold)
-                                KeyValueRow("スコープ", pkg.scope)
+                                KeyValueRow("作用域", pkg.scope)
                                 KeyValueRow("導入先", pkg.installedPath)
-                                if (pkg.filtered) Text("フィルタあり", fontSize = 12.sp)
+                                if (pkg.filtered) Text("有过滤", fontSize = 12.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         enabled = !busy,
                                         onClick = {
                                             runAction { client.updatePackage(pkg.source) }
                                         },
-                                    ) { Text("更新") }
+                                    ) { Text("刷新") }
                                     OutlinedButton(
                                         enabled = !busy,
                                         onClick = { removeTarget = pkg.source to pkg.scope },
-                                    ) { Text("削除") }
+                                    ) { Text("删除") }
                                 }
                             }
                         }
@@ -774,7 +774,7 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
                     if (current.suggestions.isNotEmpty()) {
                         item {
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                            Text("既知パッケージ", fontWeight = FontWeight.Bold)
+                            Text("已知包", fontWeight = FontWeight.Bold)
                         }
                         items(current.suggestions) { suggestion ->
                             Card(Modifier.fillMaxWidth()) {
@@ -803,8 +803,8 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
 
     removeTarget?.let { (source, scopeName) ->
         ConfirmDialog(
-            title = "パッケージ削除",
-            body = "$source を削除しますか？",
+            title = "删除包",
+            body = "删除 $source？",
             onConfirm = {
                 removeTarget = null
                 runAction { client.removePackage(source, scopeName) }
@@ -877,7 +877,7 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
         }
     }
 
-    PageScaffold("設定", onBack, onReload = { reload++ }) {
+    PageScaffold("设置", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -886,8 +886,8 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (current != null) {
                     item {
-                        KeyValueRow("設定ファイル", current.path)
-                        KeyValueRow("存在", if (current.exists) "あり" else "なし")
+                        KeyValueRow("配置文件", current.path)
+                        KeyValueRow("存在", if (current.exists) "有" else "无")
                         val overrides = current.envOverrides
                         if (overrides != null) {
                             val active = overrides.keys().asSequence()
@@ -895,14 +895,14 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
                                 .toList()
                             if (active.isNotEmpty()) {
                                 Text(
-                                    "環境変数で上書き中: ${active.joinToString(", ")}",
+                                    "环境变量覆盖中：${active.joinToString(", ")}",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
                         Text(
-                            "値は JSON として解釈されます（文字列はそのまま）。",
+                            "值按 JSON 解析（字符串原样）。",
                             fontSize = 12.sp,
                         )
                     }
@@ -918,10 +918,10 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
                     }
                     item {
                         HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Text("キー追加", fontWeight = FontWeight.Bold)
+                        Text("添加键", fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = newKey, onValueChange = { newKey = it },
-                            label = { Text("キー") }, singleLine = true,
+                            label = { Text("键") }, singleLine = true,
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         )
                         OutlinedTextField(
@@ -937,7 +937,7 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
                                 newKey = ""
                                 newValue = ""
                             },
-                        ) { Text("追加") }
+                        ) { Text("添加") }
                     }
                 }
             }
@@ -969,7 +969,7 @@ private fun ConfigEntryRow(
                 modifier = Modifier.padding(top = 8.dp),
             ) {
                 Button(onClick = { onSave(text) }) { Text("保存") }
-                OutlinedButton(onClick = onUnset) { Text("削除") }
+                OutlinedButton(onClick = onUnset) { Text("删除") }
             }
         }
     }
@@ -1031,7 +1031,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
         }
     }
 
-    PageScaffold("モデルプロバイダ認証", onBack, onReload = { reload++ }) {
+    PageScaffold("模型供应商认证", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -1052,7 +1052,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                 currentFlow.authInstructions?.let { Text(it, fontSize = 13.sp) }
                                 currentFlow.deviceUserCode?.let {
                                     Text(
-                                        "デバイスコード: $it",
+                                        "设备代码：$it",
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 16.sp,
                                     )
@@ -1068,7 +1068,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                 )
                                             }.onFailure { error = it.message }
                                         },
-                                    ) { Text("ブラウザで開く") }
+                                    ) { Text("在浏览器打开") }
                                 }
                                 for (line in currentFlow.progress) {
                                     Text(line, fontSize = 12.sp)
@@ -1100,7 +1100,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                     .onFailure { error = it.message }
                                             }
                                         },
-                                    ) { Text("送信") }
+                                    ) { Text("发送") }
                                 }
                                 if (currentFlow.selectRequestId != null) {
                                     Text(currentFlow.selectMessage ?: "", fontSize = 13.sp)
@@ -1135,10 +1135,10 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                 }.onSuccess { flow = it }
                                                     .onFailure { error = it.message }
                                             }
-                                        }) { Text("キャンセル") }
+                                        }) { Text("取消") }
                                     } else {
                                         OutlinedButton(onClick = { flow = null }) {
-                                            Text("閉じる")
+                                            Text("关闭")
                                         }
                                     }
                                 }
@@ -1158,7 +1158,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                     )
                                 }
                                 Text(
-                                    if (provider.configured) "設定済み" else "未設定",
+                                    if (provider.configured) "已设置" else "未設定",
                                     fontSize = 13.sp,
                                     color = if (provider.configured) {
                                         MaterialTheme.colorScheme.primary
@@ -1168,15 +1168,15 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                 )
                             }
                             KeyValueRow("取得元", provider.source)
-                            KeyValueRow("ラベル", provider.label)
+                            KeyValueRow("标签", provider.label)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(top = 8.dp),
                             ) {
-                                Button(onClick = { startLogin(provider) }) { Text("ログイン") }
+                                Button(onClick = { startLogin(provider) }) { Text("登录") }
                                 if (provider.configured) {
                                     OutlinedButton(onClick = { logoutTarget = provider }) {
-                                        Text("ログアウト")
+                                        Text("登出")
                                     }
                                 }
                             }
@@ -1189,8 +1189,8 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
 
     logoutTarget?.let { target ->
         ConfirmDialog(
-            title = "ログアウト",
-            body = "${target.name} の認証情報を削除しますか？",
+            title = "登出",
+            body = "删除 ${target.name} 的认证信息？",
             onConfirm = {
                 logoutTarget = null
                 scope.launch {
@@ -1225,14 +1225,14 @@ private fun NoticesPage(client: PiWebClient, onBack: () -> Unit) {
         loading = false
     }
 
-    PageScaffold("サーバー通知", onBack, onReload = { reload++ }) {
+    PageScaffold("服务器通知", onBack, onReload = { reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
         } else {
             val current = info
             if (current == null || current.notices.isEmpty()) {
-                Text("通知はありません。")
+                Text("没有通知。")
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(current.notices) { notice ->

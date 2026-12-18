@@ -78,16 +78,16 @@ class PiWebClient(private val profile: ServerProfile) {
         return http.newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) = onMessage(text)
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-                onClosed(t.message ?: "WebSocket エラー")
+                onClosed(t.message ?: "WebSocket 错误")
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
-                onClosed(reason.ifBlank { "接続が閉じられました ($code)" })
+                onClosed(reason.ifBlank { "连接已关闭 ($code)" })
         })
     }
 
     private suspend fun getJson(path: String): String = withContext(Dispatchers.IO) {
         http.newCall(requestBuilder(path).get().build()).execute().use { response ->
             checkResponse(response)
-            response.body?.string() ?: throw PiWebException("空のレスポンス")
+            response.body?.string() ?: throw PiWebException("空响应")
         }
     }
 
@@ -106,7 +106,7 @@ class PiWebClient(private val profile: ServerProfile) {
         val detail = runCatching { response.body?.string() }.getOrNull().orEmpty()
         throw PiWebException(
             when (response.code) {
-                401, 403 -> "認証エラー (${response.code})。Cookie を確認してください"
+                401, 403 -> "认证错误 (${response.code})，请检查 Cookie"
                 else -> "HTTP ${response.code}: ${detail.take(200)}"
             },
         )
@@ -201,11 +201,11 @@ class PiWebClient(private val profile: ServerProfile) {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                onClosed(t.message ?: "WebSocket エラー")
+                onClosed(t.message ?: "WebSocket 错误")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onClosed(reason.ifBlank { "接続が閉じられました ($code)" })
+                onClosed(reason.ifBlank { "连接已关闭 ($code)" })
             }
         })
     }

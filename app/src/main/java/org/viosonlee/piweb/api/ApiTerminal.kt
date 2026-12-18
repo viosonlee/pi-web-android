@@ -60,7 +60,7 @@ class TerminalApi(
                 }
             }
         }
-        throw PiWebException("Terminal プラグインが manifest にありません（recovery mode の可能性）")
+        throw PiWebException("manifest 中没有 Terminal 插件（可能是 recovery mode）")
     }
 
     private suspend fun request(operation: String, input: Any?): String {

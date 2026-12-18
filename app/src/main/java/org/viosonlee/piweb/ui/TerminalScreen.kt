@@ -109,7 +109,7 @@ fun TerminalScreen(
                         },
                         onExit = { code ->
                             scope.launch {
-                                status = "終了しました" + (code?.let { " (exit $it)" } ?: "")
+                                status = "已结束" + (code?.let { " (exit $it)" } ?: "")
                                 refreshList()
                             }
                         },
@@ -121,7 +121,7 @@ fun TerminalScreen(
                 }.onSuccess {
                     conn = it
                     connection = it
-                    status = "接続済み"
+                    status = "已连接"
                 }.onFailure { error = it.message }
             }
             onDispose {
@@ -140,9 +140,9 @@ fun TerminalScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 戻る") }
+            TextButton(onClick = onBack) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
-                Text("ターミナル", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("终端", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Text(workspacePath, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
             }
             Button(onClick = {
@@ -154,7 +154,7 @@ fun TerminalScreen(
                         }
                         .onFailure { error = it.message }
                 }
-            }) { Text("新規") }
+            }) { Text("新建") }
         }
 
         if (terminals.isNotEmpty()) {
@@ -191,7 +191,7 @@ fun TerminalScreen(
                 }
             }
             Text(
-                text = output.ifBlank { "（出力なし。「新規」でターミナルを作成）" },
+                text = output.ifBlank { "（无输出，点「新建」创建终端）" },
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(4.dp),
@@ -235,7 +235,7 @@ fun TerminalScreen(
                             }
                             .onFailure { error = it.message }
                     }
-                }) { Text("閉じる", fontSize = 12.sp) }
+                }) { Text("关闭", fontSize = 12.sp) }
             }
         }
 
@@ -247,7 +247,7 @@ fun TerminalScreen(
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                label = { Text("コマンド") },
+                label = { Text("命令") },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
             )
@@ -257,7 +257,7 @@ fun TerminalScreen(
                     connection?.sendInput(draft + "\r")
                     draft = ""
                 },
-            ) { Text("送信") }
+            ) { Text("发送") }
         }
     }
 }

@@ -128,7 +128,7 @@ fun FilesScreen(
                         currentPath = currentPath.substringBeforeLast('/', "")
                     }
                 },
-            ) { Text("← 戻る") }
+            ) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
                 Text(project.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(
@@ -137,14 +137,14 @@ fun FilesScreen(
                     fontFamily = FontFamily.Monospace,
                 )
             }
-            TextButton(onClick = { reloadKey++ }) { Text("更新") }
+            TextButton(onClick = { reloadKey++ }) { Text("刷新") }
         }
         // パンくず
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { currentPath = "" }) { Text("ルート") }
+            TextButton(onClick = { currentPath = "" }) { Text("根目录") }
             val segments = currentPath.split('/').filter { it.isNotEmpty() }
             segments.forEachIndexed { index, segment ->
                 Text("/", fontSize = 13.sp)
@@ -154,20 +154,20 @@ fun FilesScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { dialog = FileDialog.NewFile }) { Text("新規ファイル") }
-            Button(onClick = { dialog = FileDialog.NewFolder }) { Text("新規フォルダ") }
+            Button(onClick = { dialog = FileDialog.NewFile }) { Text("新建文件") }
+            Button(onClick = { dialog = FileDialog.NewFolder }) { Text("新建文件夹") }
         }
         error?.let {
-            Text("エラー: $it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
         if (truncated) {
-            Text("一覧が切り捨てられています（件数上限）", fontSize = 12.sp)
+            Text("列表已截断（条数上限）", fontSize = 12.sp)
         }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            entries.isEmpty() -> Text("空のディレクトリです。")
+            entries.isEmpty() -> Text("空目录。")
             else -> LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 8.dp),
@@ -207,7 +207,7 @@ fun FilesScreen(
                                     Text("名前変更")
                                 }
                                 TextButton(onClick = { dialog = FileDialog.Delete(entry) }) {
-                                    Text("削除")
+                                    Text("删除")
                                 }
                             }
                         }
@@ -219,7 +219,7 @@ fun FilesScreen(
 
     when (val current = dialog) {
         FileDialog.NewFile -> NameDialog(
-            title = "新規ファイル",
+            title = "新建文件",
             initial = "",
             onDismiss = { dialog = null },
             onConfirm = { name ->
@@ -234,7 +234,7 @@ fun FilesScreen(
             },
         )
         FileDialog.NewFolder -> NameDialog(
-            title = "新規フォルダ",
+            title = "新建文件夹",
             initial = "",
             onDismiss = { dialog = null },
             onConfirm = { name ->
@@ -262,11 +262,11 @@ fun FilesScreen(
         )
         is FileDialog.Delete -> AlertDialog(
             onDismissRequest = { dialog = null },
-            title = { Text("削除しますか？") },
+            title = { Text("确认删除？") },
             text = {
                 Text(
                     current.entry.path +
-                        if (current.entry.isDirectory) "\nフォルダは中身ごと削除されます。" else "",
+                        if (current.entry.isDirectory) "\n文件夹将连同内容一起删除。" else "",
                 )
             },
             confirmButton = {
@@ -282,10 +282,10 @@ fun FilesScreen(
                             client.deleteFile(project.id, workspace.id, current.entry.path)
                         }
                     }
-                }) { Text("削除") }
+                }) { Text("删除") }
             },
             dismissButton = {
-                TextButton(onClick = { dialog = null }) { Text("キャンセル") }
+                TextButton(onClick = { dialog = null }) { Text("取消") }
             },
         )
         null -> Unit
@@ -312,7 +312,7 @@ private fun FileEditor(
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 戻る") }
+            TextButton(onClick = onBack) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
                 Text(path.substringAfterLast('/'), fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
@@ -325,7 +325,7 @@ private fun FileEditor(
                 )
             }
             if (!previewOnly && !editing) {
-                Button(onClick = { editing = true }) { Text("編集") }
+                Button(onClick = { editing = true }) { Text("编辑") }
             }
             if (editing) {
                 Button(
@@ -336,7 +336,7 @@ private fun FileEditor(
                         scope.launch {
                             try {
                                 client.writeFile(project.id, workspace.id, path, text)
-                                savedNote = "保存しました"
+                                savedNote = "已保存"
                                 editing = false
                             } catch (e: Exception) {
                                 error = e.message
@@ -347,18 +347,18 @@ private fun FileEditor(
                 ) { Text(if (saving) "保存中…" else "保存") }
             }
         }
-        error?.let { Text("エラー: $it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+        error?.let { Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
         savedNote?.let { Text(it, fontSize = 13.sp) }
         if (initial.truncated) {
-            Text("内容が切り捨てられています。編集保存すると欠落します。", fontSize = 12.sp)
+            Text("内容已截断，编辑保存会丢失。", fontSize = 12.sp)
         }
         when {
             previewOnly -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     when (initial.mediaType) {
-                        "image" -> "画像ファイル（プレビューは未対応）"
-                        "pdf" -> "PDF ファイル（プレビューは未対応）"
-                        else -> "バイナリファイル（プレビューは未対応）"
+                        "image" -> "图片文件（暂不支持预览）"
+                        "pdf" -> "PDF 文件（暂不支持预览）"
+                        else -> "二进制文件（暂不支持预览）"
                     },
                 )
             }
@@ -398,7 +398,7 @@ private fun NameDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("名前") },
+                label = { Text("名称") },
                 singleLine = true,
             )
         },
@@ -409,7 +409,7 @@ private fun NameDialog(
             ) { Text("OK") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("キャンセル") }
+            TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }

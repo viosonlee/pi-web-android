@@ -253,39 +253,39 @@ private fun SettingsScreen(
         modifier = Modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("PI WEB サーバー設定", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("PI WEB 服务器设置", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         if (savedProfiles.isNotEmpty()) {
-            Text("保存済みサーバー", fontWeight = FontWeight.Bold)
+            Text("已保存的服务器", fontWeight = FontWeight.Bold)
             for (saved in savedProfiles) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(saved.name.ifBlank { saved.baseUrl }, fontWeight = FontWeight.Bold)
                         Text(saved.baseUrl, fontSize = 12.sp)
                     }
-                    TextButton(onClick = { onSwitch(saved) }) { Text("接続") }
-                    TextButton(onClick = { onDelete(saved) }) { Text("削除") }
+                    TextButton(onClick = { onSwitch(saved) }) { Text("连接") }
+                    TextButton(onClick = { onDelete(saved) }) { Text("删除") }
                 }
             }
             HorizontalDivider()
         }
         Text(
-            "pi-web の HTTPS 入口を指定します。認証欄には入口リンク全体、" +
-                "令牌のみ、pi_auth=令牌 のいずれを貼っても自動で整えます。",
+            "填写 pi-web 的 HTTPS 入口。认证栏粘贴入口链接整条、" +
+                "只粘令牌或 pi_auth=令牌，都会自动整理。",
             fontSize = 13.sp,
         )
         OutlinedTextField(
             value = name, onValueChange = { name = it },
-            label = { Text("表示名（例: 平板 / arm-main）") },
+            label = { Text("显示名（例：平板 / arm-main）") },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
         )
         OutlinedTextField(
             value = baseUrl, onValueChange = { baseUrl = it },
-            label = { Text("ベース URL（例: https://pi.example.org）") },
+            label = { Text("基础 URL（例：https://pi.example.org）") },
             modifier = Modifier.fillMaxWidth(), singleLine = true,
         )
         OutlinedTextField(
             value = cookie, onValueChange = { cookie = it },
-            label = { Text("入口リンクをここに貼り付け（必須）") },
+            label = { Text("在此粘贴入口链接（必填）") },
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
@@ -300,7 +300,7 @@ private fun SettingsScreen(
             },
             enabled = Regex("[0-9a-fA-F]{64}").containsMatchIn((cookie + baseUrl).replace(Regex("\\s+"), "")),
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("保存して接続") }
+        ) { Text("保存并连接") }
     }
 }
 
@@ -339,19 +339,19 @@ private fun ProjectsScreen(
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("プロジェクト", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("项目", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(serverName, fontSize = 12.sp)
             }
-            TextButton(onClick = { reloadKey++ }) { Text("更新") }
+            TextButton(onClick = { reloadKey++ }) { Text("刷新") }
             TextButton(onClick = onOpenManage) { Text("管理") }
-            TextButton(onClick = onOpenSettings) { Text("設定") }
+            TextButton(onClick = onOpenSettings) { Text("设置") }
         }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            error != null -> Text("接続エラー: $error", color = MaterialTheme.colorScheme.error)
-            rows.isEmpty() -> Text("プロジェクトがありません。Web 版で追加してください。")
+            error != null -> Text("连接错误：$error", color = MaterialTheme.colorScheme.error)
+            rows.isEmpty() -> Text("没有项目，请在 Web 版添加。")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(rows) { (project, workspace) ->
                     Card(
@@ -403,12 +403,12 @@ private fun SessionsScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 戻る") }
+            TextButton(onClick = onBack) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
                 Text(project.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(workspace.path, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
-            TextButton(onClick = onOpenFiles) { Text("ファイル") }
+            TextButton(onClick = onOpenFiles) { Text("文件") }
             TextButton(onClick = onOpenTerminal) { Text("端末") }
             Button(onClick = {
                 scope.launch {
@@ -416,14 +416,14 @@ private fun SessionsScreen(
                         .onSuccess(onOpenSession)
                         .onFailure { error = it.message }
                 }
-            }) { Text("新規") }
+            }) { Text("新建") }
         }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            error != null -> Text("エラー: $error", color = MaterialTheme.colorScheme.error)
-            sessions.isEmpty() -> Text("セッションがありません。「新規」で開始できます。")
+            error != null -> Text("错误：$error", color = MaterialTheme.colorScheme.error)
+            sessions.isEmpty() -> Text("没有会话，点「新建」开始。")
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(sessions) { session ->
                     Card(
@@ -518,7 +518,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 socket = client.sessionEvents(
                     session,
                     onEvent = { event -> scope.launch { applyEvent(event) } },
-                    onClosed = { reason -> scope.launch { error = "接続切断: $reason（戻って開き直すと再同期します）" } },
+                    onClosed = { reason -> scope.launch { error = "连接断开：$reason（返回重开可重新同步）" } },
                 )
             } catch (e: Exception) {
                 error = e.message
@@ -536,19 +536,19 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 戻る") }
+            TextButton(onClick = onBack) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
                 Text(session.title, fontWeight = FontWeight.Bold, maxLines = 1)
                 Text(
                     listOfNotNull(
                         status.modelLabel,
                         status.thinkingLevel?.let { "thinking: $it" },
-                        if (status.isStreaming) "実行中" else null,
+                        if (status.isStreaming) "运行中" else null,
                     ).joinToString(" · "),
                     fontSize = 11.sp,
                 )
             }
-            TextButton(onClick = { showModels = true }) { Text("モデル") }
+            TextButton(onClick = { showModels = true }) { Text("模型") }
             TextButton(onClick = { showThinking = true }) { Text("思考") }
             if (status.isStreaming) {
                 OutlinedButton(onClick = {
@@ -643,7 +643,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                label = { Text("メッセージ") },
+                label = { Text("消息") },
                 modifier = Modifier.weight(1f),
                 maxLines = 6,
             )
@@ -659,13 +659,13 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                             else client.prompt(session, text)
                         }
                             .onFailure {
-                                error = "送信結果が不確実です: ${it.message}。再送前に履歴を確認してください"
+                                error = "发送结果不确定：${it.message}。重发前请先确认历史"
                                 draft = text
                             }
                         sending = false
                     }
                 },
-            ) { Text("送信") }
+            ) { Text("发送") }
         }
     }
 }
@@ -707,7 +707,7 @@ private fun MessageBubble(message: ChatMessage) {
         Text(
             when (message.role) {
                 "assistant" -> "Pi"
-                "toolResult", "tool" -> "ツール"
+                "toolResult", "tool" -> "工具"
                 else -> message.role
             },
             fontSize = 11.sp,
