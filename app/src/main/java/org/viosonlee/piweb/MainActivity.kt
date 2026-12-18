@@ -433,7 +433,7 @@ private fun SessionsScreen(
                         Column(Modifier.padding(14.dp)) {
                             Text(session.title, fontWeight = FontWeight.Bold, maxLines = 2)
                             Text(
-                                "${session.messageCount} 件 · ${session.modified.take(16).replace('T', ' ')}",
+                                "${session.messageCount} 条 · ${session.modified.take(16).replace('T', ' ')}",
                                 fontSize = 12.sp,
                             )
                         }
@@ -743,13 +743,19 @@ private fun MessageBubble(message: ChatMessage) {
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.secondary,
                         )
+                        var expanded by remember { mutableStateOf(false) }
                         Text(
                             part.text.take(4000),
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (expanded) Int.MAX_VALUE else 6,
+                            modifier = Modifier.clickable { expanded = !expanded },
                         )
+                        if (!expanded && part.text.lines().size > 6) {
+                            Text("展开全部", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
                 else -> MarkdownText(part.text)
