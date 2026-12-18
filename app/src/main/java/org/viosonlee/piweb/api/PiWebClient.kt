@@ -194,12 +194,18 @@ class PiWebClient(private val profile: ServerProfile) {
             parseMessage(messagesArray.optJSONObject(i) ?: JSONObject())
         }
         val partial = root.optJSONObject("partial")?.let { parseMessage(it) }
+        var ask: AskRequestInfo? = null
+        for (i in 0 until messagesArray.length()) {
+            val details = messagesArray.optJSONObject(i)?.optJSONObject("details") ?: continue
+            parseAskRequest(details.optJSONObject("ask") ?: details)?.let { ask = it }
+        }
         return TranscriptSnapshot(
             messages = messages,
             total = page.optInt("total", messages.size),
             status = parseStatus(root.optJSONObject("status")),
             seq = root.optLong("seq", 0),
             partial = partial,
+            ask = ask,
         )
     }
 

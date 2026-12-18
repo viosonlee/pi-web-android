@@ -64,6 +64,7 @@ import org.viosonlee.piweb.api.chatCancelAsk
 import org.viosonlee.piweb.api.chatCancelDialog
 import org.viosonlee.piweb.api.chatCommands
 import org.viosonlee.piweb.api.chatModels
+import org.viosonlee.piweb.api.chatRespondToCommand
 import org.viosonlee.piweb.api.chatRunCommand
 import org.viosonlee.piweb.api.chatSetModel
 import org.viosonlee.piweb.api.chatSetThinkingLevel
@@ -553,6 +554,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     var commands by remember { mutableStateOf<List<SlashCommandInfo>>(emptyList()) }
     var pendingDialogs by remember { mutableStateOf<List<PendingDialogInfo>>(emptyList()) }
     var askRequest by remember { mutableStateOf<AskRequestInfo?>(null) }
+    var commandSelect by remember { mutableStateOf<org.viosonlee.piweb.api.CommandResultInfo?>(null) }
     var attachment by remember { mutableStateOf<PendingAttachment?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pickAttachment = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -739,6 +741,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 messages.clear()
                                 messages += snapshot.messages
                                 snapshot.partial?.let { messages += it }
+                                snapshot.ask?.let { askRequest = it }
                                 status = snapshot.status
                                 watermark = snapshot.seq
                                 error = null
@@ -845,6 +848,36 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 },
             )
         }
+        commandSelect?.let { select ->
+            AlertDialog(
+                onDismissRequest = { commandSelect = null },
+                title = { Text(select.title ?: "请选择") },
+                text = {
+                    Column {
+                        select.options.forEach { option ->
+                            TextButton(onClick = {
+                                commandSelect = null
+                                scope.launch {
+                                    runCatching {
+                                        client.chatRespondToCommand(
+                                            session, select.requestId!!, option.value,
+                                        )
+                                    }.onSuccess { result ->
+                                        result.message?.takeIf { it.isNotBlank() }
+                                            ?.let { error = it }
+                                        result.promptDraft?.takeIf { it.isNotBlank() }
+                                            ?.let { draft = it }
+                                    }.onFailure { error = it.message }
+                                }
+                            }) { Text(option.label) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { commandSelect = null }) { Text("取消") }
+                },
+            )
+        }
         SlashCommandHints(
             query = draft,
             commands = commands,
@@ -922,6 +955,10 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 text.startsWith("/") -> {
                                     val result = client.chatRunCommand(session, text)
                                     result.message?.takeIf { it.isNotBlank() }?.let { error = it }
+                                    if (result.type == "select" && result.requestId != null) {
+                                        commandSelect = result
+                                    }
+                                    result.promptDraft?.takeIf { it.isNotBlank() }?.let { draft = it }
                                 }
                                 sentAttachment == null -> client.prompt(session, text)
                                 sentAttachment.isInlineImage -> client.prompt(

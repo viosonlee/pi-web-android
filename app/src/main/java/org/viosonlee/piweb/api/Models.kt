@@ -57,6 +57,7 @@ data class TranscriptSnapshot(
     val status: SessionStatus,
     val seq: Long,
     val partial: ChatMessage?,
+    val ask: AskRequestInfo? = null,
 )
 
 /** saveAttachments の戻り値。path はワークスペース相対。 */
