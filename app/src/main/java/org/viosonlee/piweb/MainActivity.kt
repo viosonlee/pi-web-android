@@ -54,6 +54,21 @@ import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.api.SessionStatus
 import org.viosonlee.piweb.api.Workspace
 
+/** Accepts an entry link, a bare token, or a full pi_auth cookie; returns the Cookie header value. */
+private fun normalizeCookie(input: String): String {
+    val trimmed = input.trim()
+    val token = Regex("[0-9a-fA-F]{64}").find(trimmed)?.value
+    return if (token != null) "pi_auth=$token" else trimmed
+}
+
+/** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
+private fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
+    val trimmed = baseUrl.trim().trimEnd('/')
+    if (trimmed.isNotBlank()) return trimmed
+    val match = Regex("https?://[^/\\s]+").find(authInput.trim())
+    return match?.value ?: trimmed
+}
+
 private sealed interface Screen {
     data object Settings : Screen
     data object Projects : Screen
@@ -136,8 +151,8 @@ private fun SettingsScreen(initial: ServerProfile, onSave: (ServerProfile) -> Un
     ) {
         Text("PI WEB サーバー設定", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text(
-            "pi-web の HTTPS 入口（Cookie ゲートの向こう側）を指定します。" +
-                "Cookie はゲート認証用の完全な Cookie ヘッダ値です。",
+            "pi-web の HTTPS 入口を指定します。認証欄には入口リンク全体、" +
+                "令牌のみ、pi_auth=令牌 のいずれを貼っても自動で整えます。",
             fontSize = 13.sp,
         )
         OutlinedTextField(
@@ -152,12 +167,20 @@ private fun SettingsScreen(initial: ServerProfile, onSave: (ServerProfile) -> Un
         )
         OutlinedTextField(
             value = cookie, onValueChange = { cookie = it },
-            label = { Text("Cookie ヘッダ値（例: pi_auth=...）") },
+            label = { Text("入口リンク / 令牌 / pi_auth=令牌") },
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
-            onClick = { onSave(ServerProfile(name.trim(), baseUrl.trim(), cookie.trim())) },
-            enabled = baseUrl.isNotBlank(),
+            onClick = {
+                onSave(
+                    ServerProfile(
+                        name.trim(),
+                        normalizeBaseUrl(baseUrl, cookie),
+                        normalizeCookie(cookie),
+                    ),
+                )
+            },
+            enabled = baseUrl.isNotBlank() || cookie.contains("://"),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("保存して接続") }
     }
