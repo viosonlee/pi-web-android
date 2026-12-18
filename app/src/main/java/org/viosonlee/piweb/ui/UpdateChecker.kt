@@ -38,40 +38,61 @@ data class UpdateInfo(val tag: String, val versionCode: Int, val apkUrl: String,
 sealed interface UpdateResult {
     data class Available(val info: UpdateInfo) : UpdateResult
     data object UpToDate : UpdateResult
-    data class Failed(val reason: String) : UpdateResult
+    /** actionable は「リリースはあるが壊れている」場合で、起動時に明示する。 */
+    data class Failed(val reason: String, val actionable: Boolean = false) : UpdateResult
 }
 
+/**
+ * 更新確認。タグ解析不能・新版に APK 無し・空応答は「最新」と判定せず Failed にする。
+ */
 suspend fun checkForUpdateResult(): UpdateResult = withContext(Dispatchers.IO) {
     runCatching {
-        val info = checkForUpdate()
-        if (info == null) UpdateResult.UpToDate else UpdateResult.Available(info)
-    }.getOrElse { UpdateResult.Failed(it.message ?: "检查失败") }
-}
-
-suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
-    val client = OkHttpClient()
-    val request = Request.Builder()
-        .url(RELEASES_API)
-        .header("Accept", "application/vnd.github+json")
-        .build()
-    client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw IllegalStateException("更新源不可访问：HTTP ${response.code}（仓库私有或无发布）")
-        val root = JSONObject(response.body?.string() ?: return@withContext null)
-        val tag = root.optString("tag_name")
-        // タグ形式 v<versionName>-<versionCode>、例 v0.2.2-5
-        val code = tag.substringAfterLast('-').toIntOrNull() ?: return@withContext null
-        if (code <= BuildConfig.VERSION_CODE) return@withContext null
-        val assets = root.optJSONArray("assets") ?: return@withContext null
-        var apkUrl: String? = null
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            if (asset.optString("name").endsWith(".apk")) {
-                apkUrl = asset.optString("browser_download_url")
-                break
+        val client = OkHttpClient()
+        val request = Request.Builder()
+            .url(RELEASES_API)
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException(
+                    "更新源不可访问：HTTP ${response.code}（仓库私有或无发布）",
+                )
+            }
+            val body = response.body?.string()
+                ?: throw IllegalStateException("更新检查失败：空响应")
+            val root = JSONObject(body)
+            val tag = root.optString("tag_name")
+            // タグ形式 v<versionName>-<versionCode>、例 v0.2.2-5
+            val code = tag.substringAfterLast('-').toIntOrNull()
+                ?: throw IllegalStateException("无法解析最新版本标签：$tag")
+            if (code <= BuildConfig.VERSION_CODE) {
+                UpdateResult.UpToDate
+            } else {
+                val assets = root.optJSONArray("assets")
+                var apkUrl: String? = null
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        if (asset.optString("name").endsWith(".apk")) {
+                            apkUrl = asset.optString("browser_download_url")
+                                .ifBlank { null }
+                            break
+                        }
+                    }
+                }
+                val url = apkUrl
+                    ?: throw IllegalStateException("新版本 $tag 没有 APK 安装包，无法更新")
+                UpdateResult.Available(UpdateInfo(tag, code, url, root.optString("body")))
             }
         }
-        val url = apkUrl ?: return@withContext null
-        UpdateInfo(tag, code, url, root.optString("body"))
+    }.getOrElse {
+        val message = it.message ?: "更新检查失败"
+        // ネットワーク・アクセス不可は起動のたびに邪魔しない。
+        // タグ解析不能・APK 無しは「最新」と誤認させないため明示する。
+        UpdateResult.Failed(
+            message,
+            actionable = message.startsWith("无法解析") || message.contains("没有 APK"),
+        )
     }
 }
 
@@ -127,12 +148,26 @@ fun AutoUpdateCheck() {
     LaunchedEffect(Unit) {
         when (val result = checkForUpdateResult()) {
             is UpdateResult.Available -> update = result.info
-            is UpdateResult.Failed -> error = result.reason
+            is UpdateResult.Failed -> if (result.actionable) error = result.reason
             UpdateResult.UpToDate -> Unit
         }
     }
 
-    val info = update ?: return
+    // チェック失敗は「最新」と混同しないよう明示する。
+    if (update == null) {
+        error?.let { message ->
+            AlertDialog(
+                onDismissRequest = { error = null },
+                title = { Text("更新检查失败") },
+                text = { Text(message) },
+                confirmButton = {
+                    TextButton(onClick = { error = null }) { Text("知道了") }
+                },
+            )
+        }
+        return
+    }
+    val info = update!!
     AlertDialog(
         onDismissRequest = { if (!downloading) update = null },
         title = { Text("新版本 ${info.tag}") },

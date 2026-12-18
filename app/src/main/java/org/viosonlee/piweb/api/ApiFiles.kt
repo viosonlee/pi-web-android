@@ -111,6 +111,21 @@ suspend fun PiWebClient.readFile(
 }
 
 /**
+ * プレビュー用の生バイト列取得（上流 workspaceFilePreviewPath）。
+ * file JSON の content は画像・PDF では空文字のため、実バイトはここから取る。
+ */
+suspend fun PiWebClient.filePreviewBytes(
+    projectId: String,
+    workspaceId: String,
+    path: String,
+    maxBytes: Long,
+    machineId: String = "local",
+): ByteArray = rawBytes(
+    "${workspacePrefix(projectId, workspaceId, machineId)}/file/preview?path=${enc(path)}",
+    maxBytes,
+)
+
+/**
  * ファイル書き込み（PUT text/plain）。
  * createDirs 既定 true（mkdir -p 相当）、overwrite 既定 true。
  * 新規作成で上書きを避けたい場合は overwrite=false。

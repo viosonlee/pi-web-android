@@ -38,6 +38,8 @@ data class ChatMessage(
     val role: String,
     val parts: List<ChatPart>,
     val entryId: String? = null,
+    /** ストリーミング中の assistant 行、またはツール行の toolCallId。message.end の照合に使う。 */
+    val streamId: String? = null,
 ) {
     val plainText: String get() = parts.joinToString("\n") { it.text }
 }
@@ -56,3 +58,6 @@ data class TranscriptSnapshot(
     val seq: Long,
     val partial: ChatMessage?,
 )
+
+/** saveAttachments の戻り値。path はワークスペース相対。 */
+data class SavedAttachment(val path: String, val mimeType: String, val size: Long)

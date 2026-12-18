@@ -62,6 +62,35 @@ class PiWebClient(private val profile: ServerProfile) {
         }
     }
 
+    /**
+     * 認証付き GET で生バイト列を取得する（ファイルプレビュー用）。
+     * 上限を超えたら読み切りを待たずに打ち切って例外にする。
+     */
+    suspend fun rawBytes(path: String, maxBytes: Long): ByteArray = withContext(Dispatchers.IO) {
+        http.newCall(requestBuilder(path).get().build()).execute().use { response ->
+            checkResponse(response)
+            val body = response.body ?: throw PiWebException("空响应")
+            if (body.contentLength() > maxBytes) {
+                throw PiWebException("文件过大（超过 ${maxBytes / (1024 * 1024)}MB），无法预览")
+            }
+            body.byteStream().use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw PiWebException("文件过大（超过 ${maxBytes / (1024 * 1024)}MB），无法预览")
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+        }
+    }
+
     fun wsUrl(path: String): String =
         base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/" + path
 
@@ -180,6 +209,26 @@ class PiWebClient(private val profile: ServerProfile) {
         postJson("api/machines/$machineId/sessions/${enc(session.id)}/prompt", body)
     }
 
+    /**
+     * 添付をワークスペースへ保存する（上流 saveAttachments）。
+     * 戻り値の path をプロンプト本文に @path 形式で参照して送るのが上流の流儀。
+     */
+    suspend fun saveAttachments(
+        session: SessionInfo,
+        attachments: JSONArray,
+        machineId: String = "local",
+    ): List<SavedAttachment> {
+        val body = JSONObject().put("cwd", session.cwd).put("attachments", attachments)
+        val root = JSONObject(
+            postJson("api/machines/$machineId/sessions/${enc(session.id)}/attachments", body),
+        )
+        val array = root.optJSONArray("attachments") ?: JSONArray()
+        return List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            SavedAttachment(o.getString("path"), o.optString("mimeType"), o.optLong("size"))
+        }
+    }
+
     suspend fun abort(session: SessionInfo, machineId: String = "local") {
         val body = JSONObject().put("cwd", session.cwd)
         postJson("api/machines/$machineId/sessions/${enc(session.id)}/abort", body)
@@ -194,6 +243,7 @@ class PiWebClient(private val profile: ServerProfile) {
         machineId: String = "local",
         onEvent: (JSONObject) -> Unit,
         onClosed: (String) -> Unit,
+        onOpen: () -> Unit = {},
     ): WebSocket {
         val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
         val url = "$wsBase/api/machines/$machineId/sessions/${enc(session.id)}/events" +
@@ -202,6 +252,10 @@ class PiWebClient(private val profile: ServerProfile) {
             if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
         }.build()
         return http.newWebSocket(request, object : WebSocketListener() {
+            // ハンドシェイク完了の通知。購読開始はここからで、呼び出し側は
+            // これを受けてからスナップショットを取り、購読窓を閉じる。
+            override fun onOpen(webSocket: WebSocket, response: Response) = onOpen()
+
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching { onEvent(JSONObject(text)) }
             }

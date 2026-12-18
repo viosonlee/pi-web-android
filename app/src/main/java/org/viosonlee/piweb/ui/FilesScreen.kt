@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +76,8 @@ fun FilesScreen(
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
     var openFile by remember { mutableStateOf<FileContent?>(null) }
     var openFilePath by remember { mutableStateOf<String?>(null) }
+    // 開く要求の世代。古い要求の結果で新しい選択を上書きしない。
+    var openGeneration by remember { mutableStateOf(0) }
 
     LaunchedEffect(client, workspace.id, currentPath, reloadKey) {
         loading = true
@@ -103,6 +106,8 @@ fun FilesScreen(
 
     val opened = openFile
     if (opened != null && openFilePath != null) {
+        // パスをキーにして編集状態をファイルごとに隔離する。
+        key(openFilePath) {
         FileEditor(
             client = client,
             project = project,
@@ -115,6 +120,7 @@ fun FilesScreen(
                 reloadKey++
             },
         )
+        }
         return
     }
 
@@ -176,14 +182,22 @@ fun FilesScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable {
                             if (entry.isDirectory) {
+                                // 進行中のファイルを開く要求を無効化する。
+                                openGeneration++
                                 currentPath = entry.path
                             } else {
+                                val generation = ++openGeneration
                                 scope.launch {
                                     try {
-                                        openFile = client.readFile(project.id, workspace.id, entry.path)
-                                        openFilePath = entry.path
+                                        val content =
+                                            client.readFile(project.id, workspace.id, entry.path)
+                                        // 世代が進んでいたら古い要求なので捨てる。
+                                        if (generation == openGeneration) {
+                                            openFile = content
+                                            openFilePath = entry.path
+                                        }
                                     } catch (e: Exception) {
-                                        error = e.message
+                                        if (generation == openGeneration) error = e.message
                                     }
                                 }
                             }
@@ -292,7 +306,7 @@ fun FilesScreen(
     }
 }
 
-/** テキストプレビューと編集。画像・バイナリは占位表示のみ。 */
+/** テキストプレビューと編集。画像・PDF は file/preview の実バイトで描画する。 */
 @Composable
 private fun FileEditor(
     client: PiWebClient,
@@ -303,11 +317,12 @@ private fun FileEditor(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf(initial.content) }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var savedNote by remember { mutableStateOf<String?>(null) }
+    // 編集状態はパスで隔離する。別ファイルへ切り替わっても前の状態を持ち越さない。
+    var editing by remember(path) { mutableStateOf(false) }
+    var text by remember(path) { mutableStateOf(initial.content) }
+    var saving by remember(path) { mutableStateOf(false) }
+    var error by remember(path) { mutableStateOf<String?>(null) }
+    var savedNote by remember(path) { mutableStateOf<String?>(null) }
     val previewOnly = initial.binary || initial.mediaType == "image" || initial.mediaType == "pdf" || initial.truncated
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -327,10 +342,16 @@ private fun FileEditor(
             if (!previewOnly && !editing) {
                 Button(onClick = { editing = true }) { Text("编辑") }
             }
-            if (editing) {
+            if (editing && !previewOnly) {
                 Button(
                     enabled = !saving,
                     onClick = {
+                        // 保存直前にも読み取り専用条件を再確認する（ボタンの表示制御だけに頼らない）。
+                        if (previewOnly || initial.truncated) {
+                            error = "该文件为只读（截断/二进制），禁止保存覆盖"
+                            editing = false
+                            return@Button
+                        }
                         saving = true
                         error = null
                         scope.launch {
@@ -353,10 +374,14 @@ private fun FileEditor(
             Text("内容已截断，为只读模式，禁止编辑保存以防数据丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
         when {
-            initial.mediaType == "image" && initial.content.isNotBlank() -> ImagePreview(initial.content)
-            initial.mediaType == "pdf" && initial.content.isNotBlank() -> PdfPreview(initial.content)
+            // 画像・PDF の実バイトは file/preview から認証付きで取得する
+            // （file JSON の content は空文字）。
+            initial.mediaType == "image" ->
+                ImagePreview(client, project.id, workspace.id, path)
+            initial.mediaType == "pdf" ->
+                PdfPreview(client, project.id, workspace.id, path)
             previewOnly && !initial.truncated -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("服务端未提供文件字节，暂无法预览（上游 API 限制）")
+                Text("二进制文件，无法预览")
             }
             editing -> OutlinedTextField(
                 value = text,

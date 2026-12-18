@@ -230,8 +230,14 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                                 KeyValueRow("生成时间", current.generatedAt)
                                 KeyValueRow("最新版本", current.latestVersion)
                                 KeyValueRow(
-                                    "刷新",
-                                    if (current.updateAvailable) "有更新" else "最新",
+                                    "更新状态",
+                                    when {
+                                        // エラー時は「最新」と同時表示しない。
+                                        current.releaseError != null -> "检查失败"
+                                        current.updateAvailable -> "有更新"
+                                        current.latestVersion == null -> "未知"
+                                        else -> "最新"
+                                    },
                                 )
                                 KeyValueRow("版本检查错误", current.releaseError)
                             }

@@ -125,20 +125,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PiWebApp(context: Context) {
     val prefs = remember { context.getSharedPreferences("servers", Context.MODE_PRIVATE) }
-    var profile by remember {
-        mutableStateOf(
-            ServerProfile(
-                name = prefs.getString("name", "") ?: "",
-                baseUrl = prefs.getString("baseUrl", "") ?: "",
-                cookie = org.viosonlee.piweb.api.SecureStore.decrypt(prefs.getString("cookie", "") ?: ""),
-            ),
-        )
-    }
-    var savedProfiles by remember {
-        mutableStateOf(loadProfiles(prefs, profile))
-    }
+    // 起動時に現在分と保存済み全サーバーの Cookie を読み、旧平文は暗号化して回書きする。
+    val loaded = remember { loadAndMigrateProfiles(prefs) }
+    var profile by remember { mutableStateOf(loaded.profile) }
+    var savedProfiles by remember { mutableStateOf(loaded.savedProfiles) }
+    var authError by remember { mutableStateOf(loaded.authError) }
     var screen by remember {
-        mutableStateOf<Screen>(if (profile.baseUrl.isBlank()) Screen.Settings else Screen.Projects)
+        mutableStateOf<Screen>(
+            if (profile.baseUrl.isBlank() || authError != null) Screen.Settings else Screen.Projects,
+        )
     }
     val client = remember(profile) { PiWebClient(profile) }
     AutoUpdateCheck()
@@ -147,7 +142,9 @@ private fun PiWebApp(context: Context) {
         Screen.Settings -> SettingsScreen(
             initial = profile,
             savedProfiles = savedProfiles,
+            authError = authError,
             onSwitch = { chosen ->
+                if (chosen.cookie.isNotBlank()) authError = null
                 profile = chosen
                 persistProfile(prefs, chosen)
                 screen = Screen.Projects
@@ -157,6 +154,7 @@ private fun PiWebApp(context: Context) {
                 persistProfiles(prefs, savedProfiles)
             },
             onSave = { saved ->
+                authError = null
                 savedProfiles = (savedProfiles.filter { it.baseUrl != saved.baseUrl } + saved)
                 persistProfiles(prefs, savedProfiles)
                 persistProfile(prefs, saved)
@@ -198,23 +196,87 @@ private fun PiWebApp(context: Context) {
     }
 }
 
-private fun loadProfiles(
+private data class LoadedProfiles(
+    val profile: ServerProfile,
+    val savedProfiles: List<ServerProfile>,
+    val authError: String?,
+)
+
+/**
+ * 保存済みプロファイルの読み込みと旧平文 Cookie の移行。
+ * 現在分・保存済み全件を復号し、成功したものは暗号化して回書きする
+ * （旧平文が端末に残らないようにする）。復号に失敗した分は元の暗号文を
+ * 消さずに残し、authError で再認証を明示する（空 Cookie で黙って進まない）。
+ */
+private fun loadAndMigrateProfiles(
     prefs: android.content.SharedPreferences,
-    current: ServerProfile,
-): List<ServerProfile> {
+): LoadedProfiles {
+    val secure = org.viosonlee.piweb.api.SecureStore
+    var authError: String? = null
+
+    val currentRawCookie = prefs.getString("cookie", "") ?: ""
+    var currentCookie = ""
+    var currentOk = true
+    try {
+        currentCookie = secure.decrypt(currentRawCookie)
+    } catch (e: Exception) {
+        currentOk = false
+        authError = e.message
+    }
+    val profile = ServerProfile(
+        name = prefs.getString("name", "") ?: "",
+        baseUrl = prefs.getString("baseUrl", "") ?: "",
+        cookie = currentCookie,
+    )
+
+    // (プロファイル, 保存されていた生の Cookie 文字列, 復号成功か)
+    val entries = mutableListOf<Triple<ServerProfile, String, Boolean>>()
     val raw = prefs.getString("profiles", null)
-    val list = mutableListOf<ServerProfile>()
     if (raw != null) {
         runCatching {
             val array = org.json.JSONArray(raw)
             for (i in 0 until array.length()) {
                 val o = array.getJSONObject(i)
-                list += ServerProfile(o.optString("name"), o.optString("baseUrl"), org.viosonlee.piweb.api.SecureStore.decrypt(o.optString("cookie")))
+                val rawCookie = o.optString("cookie")
+                var cookie = ""
+                var ok = true
+                try {
+                    cookie = secure.decrypt(rawCookie)
+                } catch (e: Exception) {
+                    ok = false
+                    if (authError == null) authError = e.message
+                }
+                entries += Triple(
+                    ServerProfile(o.optString("name"), o.optString("baseUrl"), cookie),
+                    rawCookie,
+                    ok,
+                )
             }
         }
     }
-    if (current.baseUrl.isNotBlank() && list.none { it.baseUrl == current.baseUrl }) list += current
-    return list
+
+    // 移行回書き: 復号できた分は暗号化し直し、失敗分は元の値を保持する。
+    val editor = prefs.edit()
+    if (currentOk) editor.putString("cookie", secure.encrypt(currentCookie))
+    if (raw != null) {
+        val array = org.json.JSONArray()
+        for ((saved, rawCookie, ok) in entries) {
+            array.put(
+                org.json.JSONObject()
+                    .put("name", saved.name)
+                    .put("baseUrl", saved.baseUrl)
+                    .put("cookie", if (ok) secure.encrypt(saved.cookie) else rawCookie),
+            )
+        }
+        editor.putString("profiles", array.toString())
+    }
+    editor.apply()
+
+    val list = entries.map { it.first }.toMutableList()
+    if (profile.baseUrl.isNotBlank() && list.none { it.baseUrl == profile.baseUrl }) {
+        list += profile
+    }
+    return LoadedProfiles(profile, list, authError)
 }
 
 private fun persistProfiles(prefs: android.content.SharedPreferences, profiles: List<ServerProfile>) {
@@ -242,6 +304,7 @@ private fun persistProfile(prefs: android.content.SharedPreferences, profile: Se
 private fun SettingsScreen(
     initial: ServerProfile,
     savedProfiles: List<ServerProfile>,
+    authError: String?,
     onSwitch: (ServerProfile) -> Unit,
     onDelete: (ServerProfile) -> Unit,
     onSave: (ServerProfile) -> Unit,
@@ -254,6 +317,9 @@ private fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("PI WEB 服务器设置", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        authError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
+        }
         if (savedProfiles.isNotEmpty()) {
             Text("已保存的服务器", fontWeight = FontWeight.Bold)
             for (saved in savedProfiles) {
@@ -461,28 +527,47 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     var commands by remember { mutableStateOf<List<SlashCommandInfo>>(emptyList()) }
     var pendingDialogs by remember { mutableStateOf<List<PendingDialogInfo>>(emptyList()) }
     var askRequest by remember { mutableStateOf<AskRequestInfo?>(null) }
-    var attachment by remember { mutableStateOf<org.json.JSONObject?>(null) }
-    var attachmentName by remember { mutableStateOf<String?>(null) }
+    var attachment by remember { mutableStateOf<PendingAttachment?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pickAttachment = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
             scope.launch {
+                // 読み取りは IO スレッドで上限付きに行い、超過したら即座に打ち切る。
                 runCatching {
-                    val resolver = context.contentResolver
-                    val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val bytes = resolver.openInputStream(uri)?.readBytes()
-                        ?: throw IllegalStateException("无法读取文件")
-                    require(bytes.size <= 10 * 1024 * 1024) { "附件超过 10MB" }
-                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
-                    attachment = org.json.JSONObject()
-                        .put("kind", if (mime.startsWith("image/")) "image" else "file")
-                        .put("mimeType", mime)
-                        .put("data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
-                        .put("name", name)
-                    attachmentName = name
-                }.onFailure { error = it.message }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        val mime = resolver.getType(uri) ?: "application/octet-stream"
+                        val name = queryDisplayName(resolver, uri)
+                            ?: uri.lastPathSegment?.substringAfterLast('/')
+                            ?: "attachment"
+                        val input = resolver.openInputStream(uri)
+                            ?: throw IllegalStateException("无法读取文件")
+                        val bytes = input.use { stream ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val read = stream.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                require(total <= MAX_ATTACHMENT_BYTES) { "附件超过 10MB" }
+                                out.write(buffer, 0, read)
+                            }
+                            out.toByteArray()
+                        }
+                        PendingAttachment(
+                            name = name,
+                            mimeType = mime,
+                            base64 = android.util.Base64.encodeToString(
+                                bytes,
+                                android.util.Base64.NO_WRAP,
+                            ),
+                        )
+                    }
+                }.onSuccess { attachment = it }
+                    .onFailure { error = it.message }
             }
         }
     }
@@ -503,25 +588,61 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
         when (event.optString("type")) {
             "message.append", "assistant.start" -> {
                 event.optJSONObject("message")?.let { raw ->
-                    messages += PiWebClient.parseMessage(raw)
+                    val streamId = raw.optString("streamId").ifBlank { null }
+                        ?: event.optString("streamId").ifBlank { null }
+                    messages += PiWebClient.parseMessage(raw).copy(streamId = streamId)
                     raw.optJSONObject("details")?.let { details ->
                         parseAskRequest(details)?.let { askRequest = it }
                     }
                 }
             }
+            // 最終メッセージでストリーミング途中の行を校正する（上流 applyFinalMessage 相当）。
+            "message.end" -> event.optJSONObject("message")?.let { raw ->
+                applyFinalMessage(messages, raw)
+            }
             "dialog.opened", "dialog.closed" -> scope.launch {
                 runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
             }
-            "assistant.delta" -> appendDelta(messages, PartKind.TEXT, event.optString("text"))
-            "assistant.thinking.delta" -> appendDelta(messages, PartKind.THINKING, event.optString("text"))
+            "assistant.delta" -> appendDelta(
+                messages, PartKind.TEXT, event.optString("text"),
+                event.optString("streamId").ifBlank { null },
+            )
+            "assistant.thinking.delta" -> appendDelta(
+                messages, PartKind.THINKING, event.optString("text"),
+                event.optString("streamId").ifBlank { null },
+            )
             "tool.start" -> messages += ChatMessage(
                 "tool",
                 listOf(ChatPart(PartKind.TOOL_CALL, event.optString("summary"), event.optString("toolName"))),
+                streamId = event.optString("toolCallId").ifBlank { null },
             )
-            "tool.end" -> messages += ChatMessage(
-                "tool",
-                listOf(ChatPart(PartKind.TOOL_RESULT, event.optString("text"), event.optString("toolName"))),
-            )
+            "tool.update" -> {
+                val toolCallId = event.optString("toolCallId").ifBlank { null }
+                val index = if (toolCallId == null) -1 else
+                    messages.indexOfLast { it.streamId == toolCallId }
+                if (index >= 0) {
+                    messages[index] = messages[index].copy(
+                        parts = listOf(
+                            ChatPart(
+                                PartKind.TOOL_RESULT,
+                                event.optString("text"),
+                                event.optString("toolName"),
+                            ),
+                        ),
+                    )
+                }
+            }
+            "tool.end" -> {
+                val toolCallId = event.optString("toolCallId").ifBlank { null }
+                val finished = ChatMessage(
+                    "tool",
+                    listOf(ChatPart(PartKind.TOOL_RESULT, event.optString("text"), event.optString("toolName"))),
+                    streamId = toolCallId,
+                )
+                val index = if (toolCallId == null) -1 else
+                    messages.indexOfLast { it.streamId == toolCallId }
+                if (index >= 0) messages[index] = finished else messages += finished
+            }
             "status.update" -> status = PiWebClient.parseStatus(event.optJSONObject("status"))
             "agent.start" -> status = status.copy(isStreaming = true)
             "agent.end" -> status = status.copy(isStreaming = false)
@@ -533,49 +654,88 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     DisposableEffect(client, session.id) {
         var socket: WebSocket? = null
         var disposed = false
-        // 先建 WS 缓冲事件，再取快照，避免快照与订阅之间的事件丢失；断线自动重连并重新同步
-        fun connect(attempt: Int) {
+        var generation = 0
+        var attempt = 0
+        // 状態機械: 接続確立 (onOpen) → スナップショット → バッファ対帳 → live。
+        // ハンドシェイク完了前にスナップショットを取ると購読窓が開くため、順序を守る。
+        // 世代番号で旧接続のコールバック・遅いスナップショットを無効化する。
+        fun connect() {
+            val gen = ++generation
             val buffered = mutableListOf<JSONObject>()
             var live = false
+            var reconnectScheduled = false
+
+            fun scheduleReconnect() {
+                if (disposed || reconnectScheduled || gen != generation) return
+                reconnectScheduled = true
+                scope.launch {
+                    if (disposed || gen != generation) return@launch
+                    error = "连接断开，正在自动重连…"
+                    val backoff = minOf(1000L * (1L shl minOf(attempt, 4)), 15000L)
+                    attempt++
+                    kotlinx.coroutines.delay(backoff)
+                    if (!disposed && gen == generation) connect()
+                }
+            }
+
             socket = client.sessionEvents(
                 session,
                 onEvent = { event ->
                     scope.launch {
-                        if (live) applyEvent(event) else buffered += event
+                        if (disposed || gen != generation) return@launch
+                        if (live) {
+                            applyEvent(event)
+                        } else if (buffered.size >= MAX_BUFFERED_EVENTS) {
+                            // バッファ上限超過: 取りこぼしを黙認せず再同期する。
+                            socket?.close(1011, "buffer overflow")
+                            scheduleReconnect()
+                        } else {
+                            buffered += event
+                        }
                     }
                 },
-                onClosed = { reason ->
+                onClosed = { scheduleReconnect() },
+                onOpen = {
                     scope.launch {
-                        if (!disposed) {
-                            error = "连接断开，正在自动重连…"
-                            kotlinx.coroutines.delay(minOf(1000L * (1 shl minOf(attempt, 4)), 15000L))
-                            if (!disposed) connect(attempt + 1)
+                        if (disposed || gen != generation) return@launch
+                        var synced = false
+                        var tries = 0
+                        while (!synced && !disposed && gen == generation) {
+                            try {
+                                val snapshot = client.transcriptSnapshot(session)
+                                if (disposed || gen != generation) return@launch
+                                messages.clear()
+                                messages += snapshot.messages
+                                snapshot.partial?.let { messages += it }
+                                status = snapshot.status
+                                watermark = snapshot.seq
+                                error = null
+                                live = true
+                                buffered.filter { it.optLong("seq", 0) > snapshot.seq }
+                                    .sortedBy { it.optLong("seq", 0) }
+                                    .forEach { applyEvent(it) }
+                                buffered.clear()
+                                attempt = 0
+                                synced = true
+                            } catch (e: Exception) {
+                                tries++
+                                if (tries >= 3) {
+                                    error = "同步失败：${e.message}，正在重连…"
+                                    socket?.close(1011, "snapshot failed")
+                                    scheduleReconnect()
+                                } else {
+                                    kotlinx.coroutines.delay(1000L * tries)
+                                }
+                            }
                         }
                     }
                 },
             )
-            scope.launch {
-                try {
-                    val snapshot = client.transcriptSnapshot(session)
-                    messages.clear()
-                    messages += snapshot.messages
-                    snapshot.partial?.let { messages += it }
-                    status = snapshot.status
-                    watermark = snapshot.seq
-                    error = null
-                    live = true
-                    buffered.filter { it.optLong("seq", 0) > snapshot.seq }
-                        .sortedBy { it.optLong("seq", 0) }
-                        .forEach { applyEvent(it) }
-                    buffered.clear()
-                } catch (e: Exception) {
-                    error = e.message
-                }
-            }
         }
-        connect(0)
+        connect()
         onDispose {
             disposed = true
+            generation++
             socket?.close(1000, "leave")
         }
     }
@@ -684,10 +844,15 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 },
             )
         }
-        attachmentName?.let { name ->
+        attachment?.let { pending ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("附件：$name", fontSize = 12.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { attachment = null; attachmentName = null }) { Text("移除") }
+                Text(
+                    "附件：${pending.name}" +
+                        if (pending.isInlineImage) "（图片直发）" else "（保存到工作区后引用）",
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { attachment = null }) { Text("移除") }
             }
         }
         HorizontalDivider()
@@ -705,26 +870,63 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 maxLines = 6,
             )
             Button(
-                enabled = draft.isNotBlank() && !sending,
+                enabled = (draft.isNotBlank() || attachment != null) && !sending,
                 onClick = {
                     val text = draft.trim()
-                    draft = ""
                     val sentAttachment = attachment
+                    if (text.startsWith("/") && sentAttachment != null) {
+                        // スラッシュコマンドは添付を受け付けない。黙って捨てず明示する。
+                        error = "斜杠命令不能带附件，请先移除附件或改发普通消息"
+                        return@Button
+                    }
+                    draft = ""
                     attachment = null
-                    attachmentName = null
                     sending = true
                     scope.launch {
                         runCatching {
-                            if (text.startsWith("/")) client.chatRunCommand(session, text)
-                            else client.prompt(
-                                session, text,
-                                attachments = sentAttachment?.let { org.json.JSONArray().put(it) },
-                            )
-                        }
-                            .onFailure {
-                                error = "发送结果不确定：${it.message}。重发前请先确认历史"
-                                draft = text
+                            when {
+                                text.startsWith("/") -> client.chatRunCommand(session, text)
+                                sentAttachment == null -> client.prompt(session, text)
+                                sentAttachment.isInlineImage -> client.prompt(
+                                    session, text,
+                                    attachments = org.json.JSONArray()
+                                        .put(sentAttachment.toJson("image")),
+                                )
+                                else -> {
+                                    // 一般ファイルは saveAttachments で保存し、
+                                    // 戻り値の path を @path で本文に参照する（上流の流儀）。
+                                    val saved = client.saveAttachments(
+                                        session,
+                                        org.json.JSONArray()
+                                            .put(sentAttachment.toJson("file")),
+                                    )
+                                    require(saved.isNotEmpty()) {
+                                        "附件保存失败：服务端未返回路径"
+                                    }
+                                    val references = saved.joinToString(" ") { file ->
+                                        if (file.path.contains(' ')) "@\"${file.path}\""
+                                        else "@${file.path}"
+                                    }
+                                    client.prompt(
+                                        session,
+                                        if (text.isBlank()) references
+                                        else "$text\n\n$references",
+                                    )
+                                }
                             }
+                        }.onFailure {
+                            // 明確なサーバー拒否（4xx）と結果不明を区別する。
+                            val message = it.message ?: "发送失败"
+                            error = if (Regex("HTTP 4\\d\\d").containsMatchIn(message) ||
+                                message.contains("附件保存失败")
+                            ) {
+                                "发送被服务端拒绝：$message"
+                            } else {
+                                "发送结果不确定：$message。重发前请先确认历史"
+                            }
+                            draft = text
+                            attachment = sentAttachment
+                        }
                         sending = false
                     }
                 },
@@ -733,19 +935,127 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     }
 }
 
-private fun appendDelta(messages: MutableList<ChatMessage>, kind: PartKind, text: String) {
-    if (text.isEmpty()) return
-    val last = messages.lastOrNull()
-    if (last != null && last.role == "assistant") {
-        val lastPart = last.parts.lastOrNull()
-        val newParts = if (lastPart != null && lastPart.kind == kind) {
-            last.parts.dropLast(1) + lastPart.copy(text = lastPart.text + text)
-        } else {
-            last.parts + ChatPart(kind, text)
+/** 送信待ちの添付。inline 画像かどうかは上流の対応形式・サイズ上限で判定する。 */
+private data class PendingAttachment(
+    val name: String,
+    val mimeType: String,
+    val base64: String,
+) {
+    /** 上流 SUPPORTED_IMAGE_MIME_TYPES かつ base64 4.5MB 以内なら prompt へ直接載せられる。 */
+    val isInlineImage: Boolean
+        get() = mimeType in INLINE_IMAGE_MIME_TYPES &&
+            base64.length <= MAX_INLINE_IMAGE_BASE64_BYTES
+
+    fun toJson(kind: String): JSONObject = JSONObject()
+        .put("kind", kind)
+        .put("mimeType", mimeType)
+        .put("data", base64)
+        .put("name", name)
+}
+
+private val INLINE_IMAGE_MIME_TYPES =
+    setOf("image/jpeg", "image/png", "image/gif", "image/webp")
+
+// 上流 MAX_INLINE_IMAGE_BASE64_BYTES（4.5MB）。
+private const val MAX_INLINE_IMAGE_BASE64_BYTES = 4718592
+
+private const val MAX_ATTACHMENT_BYTES = 10L * 1024 * 1024
+
+// 同期前のイベントバッファ上限。超過したら再接続して再同期する。
+private const val MAX_BUFFERED_EVENTS = 1000
+
+private fun queryDisplayName(
+    resolver: android.content.ContentResolver,
+    uri: android.net.Uri,
+): String? = runCatching {
+    resolver.query(
+        uri,
+        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+        null, null, null,
+    )?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+}.getOrNull()
+
+/**
+ * message.end の最終メッセージでストリーミング行を校正する。
+ * assistant は streamId 一致行を置換（無ければ末尾の assistant 行）、
+ * toolResult は toolCallId 一致行を置換する。空の最終形は途中行を取り除く。
+ */
+private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObject) {
+    val streamId = raw.optString("streamId").ifBlank { null }
+    val parsed = PiWebClient.parseMessage(raw)
+    if (parsed.role == "toolResult") {
+        val toolCallId = raw.optString("toolCallId").ifBlank { null }
+        val finished = parsed.copy(streamId = toolCallId)
+        val index = if (toolCallId == null) -1 else
+            messages.indexOfLast { it.streamId == toolCallId }
+        if (index >= 0) {
+            messages[index] = finished
+        } else if (finished.parts.isNotEmpty()) {
+            messages += finished
         }
-        messages[messages.size - 1] = last.copy(parts = newParts)
+        return
+    }
+    // ツール呼び出しは tool.start 行で表示済みのため最終形からは除く（上流 withoutToolCalls）。
+    val parts = if (parsed.role == "assistant") {
+        parsed.parts.filter { it.kind != PartKind.TOOL_CALL }
     } else {
-        messages += ChatMessage("assistant", listOf(ChatPart(kind, text)))
+        parsed.parts
+    }
+    if (parts.isEmpty()) {
+        if (streamId != null) {
+            messages.removeAll { it.role == "assistant" && it.streamId == streamId }
+        }
+        return
+    }
+    val finished = parsed.copy(parts = parts, streamId = streamId)
+    val index = when {
+        streamId != null -> messages.indexOfLast {
+            it.role == "assistant" && it.streamId == streamId
+        }
+        messages.lastOrNull()?.role == "assistant" -> messages.lastIndex
+        else -> -1
+    }
+    if (index >= 0) messages[index] = finished else messages += finished
+}
+
+private fun appendDelta(
+    messages: MutableList<ChatMessage>,
+    kind: PartKind,
+    text: String,
+    streamId: String?,
+) {
+    if (text.isEmpty()) return
+    var index = if (streamId != null) {
+        messages.indexOfLast { it.role == "assistant" && it.streamId == streamId }
+    } else {
+        -1
+    }
+    if (index < 0 && messages.lastOrNull()?.role == "assistant" &&
+        (streamId == null || messages.last().streamId == null)
+    ) {
+        // streamId 無しの途中行（assistant.start 等）を引き継ぐ。
+        index = messages.lastIndex
+    }
+    if (index >= 0) {
+        val message = messages[index]
+        val lastPart = message.parts.lastOrNull()
+        val newParts = if (lastPart != null && lastPart.kind == kind) {
+            message.parts.dropLast(1) + lastPart.copy(text = lastPart.text + text)
+        } else {
+            message.parts + ChatPart(kind, text)
+        }
+        messages[index] = message.copy(
+            parts = newParts,
+            streamId = streamId ?: message.streamId,
+        )
+    } else {
+        messages += ChatMessage(
+            "assistant",
+            listOf(ChatPart(kind, text)),
+            streamId = streamId,
+        )
     }
 }
 

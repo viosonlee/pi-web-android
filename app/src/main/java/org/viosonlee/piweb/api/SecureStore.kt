@@ -40,15 +40,22 @@ object SecureStore {
         return PREFIX + Base64.encodeToString(iv + body, Base64.NO_WRAP)
     }
 
+    /**
+     * 復号する。旧平文はそのまま返す（呼び出し側が暗号化して回書きすること）。
+     * 暗号文の復号失敗は空文字でごまかさず例外にし、再認証を促す。
+     */
     fun decrypt(stored: String): String {
         if (!stored.startsWith(PREFIX)) return stored
-        return runCatching {
+        return try {
             val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            require(raw.size > 12) { "暗号文が短すぎる" }
             val iv = raw.copyOfRange(0, 12)
             val body = raw.copyOfRange(12, raw.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
             String(cipher.doFinal(body), Charsets.UTF_8)
-        }.getOrDefault("")
+        } catch (e: Exception) {
+            throw IllegalStateException("已保存的登录凭证解密失败，请重新粘贴入口链接认证", e)
+        }
     }
 }

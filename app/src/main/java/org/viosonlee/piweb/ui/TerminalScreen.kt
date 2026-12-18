@@ -40,14 +40,6 @@ import org.viosonlee.piweb.api.TerminalInfo
 
 private const val MAX_OUTPUT_CHARS = 200_000
 
-// ANSI エスケープ（CSI / OSC / 単独 ESC）を除去する。
-private val ANSI_REGEX = Regex(
-    "\u001B\\[[0-9;?]*[ -/]*[@-~]|\u001B\\][^\u0007\u001B]*(?:\u0007|\u001B\\\\)|\u001B[@-Z\\\\-_]",
-)
-
-private fun stripAnsi(text: String): String =
-    ANSI_REGEX.replace(text, "").replace("\r\n", "\n").replace('\r', '\n')
-
 /**
  * ワークスペースのターミナル画面。
  * 上流は workspace スコープ必須のため projectId / workspaceId を受け取る。
@@ -269,47 +261,250 @@ private val SGR_COLORS = mapOf(
     94 to 0xFF93C5FD, 95 to 0xFFF0ABFC, 96 to 0xFF67E8F9, 97 to 0xFFFFFFFF,
 )
 
-/** SGR 颜色解析为 AnnotatedString，其余 CSI/OSC 剥离，\r 回车覆盖行首。 */
+/** xterm 256 色パレット。16-231 は 6x6x6、232-255 はグレースケール。 */
+private fun xterm256Color(index: Int): Long = when {
+    index in 0..7 -> SGR_COLORS.getValue(30 + index)
+    index in 8..15 -> SGR_COLORS.getValue(90 + index - 8)
+    index in 16..231 -> {
+        val levels = intArrayOf(0, 95, 135, 175, 215, 255)
+        val n = index - 16
+        val r = levels[n / 36]
+        val g = levels[(n / 6) % 6]
+        val b = levels[n % 6]
+        0xFF000000L or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
+    }
+    index in 232..255 -> {
+        val v = 8 + (index - 232) * 10
+        0xFF000000L or (v.toLong() shl 16) or (v.toLong() shl 8) or v.toLong()
+    }
+    else -> 0xFFE6EDF3
+}
+
+private data class AnsiStyle(
+    val foreground: Long? = null,
+    val background: Long? = null,
+    val bold: Boolean = false,
+    val dim: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+)
+
+/**
+ * ANSI SGR を AnnotatedString へ変換する。
+ * CSI 以外（OSC / DCS 等の文字列シーケンス、文字セット指定）は内容ごと剥がす。
+ * 拡張色 38;2;r;g;b / 38;5;n（背景 48 も同様）はグループ単位で処理し、
+ * 後続パラメータを独立した SGR と誤解しない。
+ * \r は改行ではなく行頭へ戻って上書きする。
+ */
 private fun ansiAnnotated(raw: String): androidx.compose.ui.text.AnnotatedString {
-    val builder = androidx.compose.ui.text.AnnotatedString.Builder()
-    var color: Long? = null
-    var bold = false
+    val lines = mutableListOf<MutableList<Pair<Char, AnsiStyle>>>()
+    var line = mutableListOf<Pair<Char, AnsiStyle>>()
+    lines += line
+    var column = 0
+    var style = AnsiStyle()
+
+    fun putChar(c: Char) {
+        while (line.size < column) line += ' ' to AnsiStyle()
+        if (column < line.size) line[column] = c to style else line += c to style
+        column++
+    }
+
+    fun applySgr(params: String) {
+        // コロン形式（38:5:n / 38:2:r:g:b / 38:2::r:g:b）もセミコロン形式へ寄せる。
+        val codes = mutableListOf<Int>()
+        for (token in params.split(';')) {
+            if (token.contains(':')) {
+                val parts = token.split(':')
+                val nums = parts.map { it.toIntOrNull() }
+                if ((nums.firstOrNull() == 38 || nums.firstOrNull() == 48) &&
+                    nums.getOrNull(1) == 2 && parts.size >= 6
+                ) {
+                    // 38:2:<colorspace>:r:g:b の colorspace を落とす。
+                    codes += listOfNotNull(nums[0], 2, nums[3], nums[4], nums[5])
+                } else {
+                    codes += nums.map { it ?: 0 }
+                }
+            } else {
+                codes += token.toIntOrNull() ?: 0
+            }
+        }
+        if (codes.isEmpty()) codes += 0
+        var i = 0
+        while (i < codes.size) {
+            val code = codes[i]
+            when {
+                code == 0 -> style = AnsiStyle()
+                code == 1 -> style = style.copy(bold = true)
+                code == 2 -> style = style.copy(dim = true)
+                code == 3 -> style = style.copy(italic = true)
+                code == 4 -> style = style.copy(underline = true)
+                code == 22 -> style = style.copy(bold = false, dim = false)
+                code == 23 -> style = style.copy(italic = false)
+                code == 24 -> style = style.copy(underline = false)
+                code in SGR_COLORS -> style = style.copy(foreground = SGR_COLORS[code])
+                code == 39 -> style = style.copy(foreground = null)
+                code in 40..47 || code in 100..107 ->
+                    style = style.copy(background = SGR_COLORS[code - 10])
+                code == 49 -> style = style.copy(background = null)
+                code == 38 || code == 48 -> {
+                    // 拡張色は後続パラメータごと消費する。壊れた形式でも串色させない。
+                    val mode = codes.getOrNull(i + 1)
+                    val color: Long?
+                    when (mode) {
+                        5 -> {
+                            color = codes.getOrNull(i + 2)?.let { xterm256Color(it) }
+                            i += 2
+                        }
+                        2 -> {
+                            val r = codes.getOrNull(i + 2)
+                            val g = codes.getOrNull(i + 3)
+                            val b = codes.getOrNull(i + 4)
+                            color = if (r != null && g != null && b != null) {
+                                0xFF000000L or
+                                    (r.coerceIn(0, 255).toLong() shl 16) or
+                                    (g.coerceIn(0, 255).toLong() shl 8) or
+                                    b.coerceIn(0, 255).toLong()
+                            } else {
+                                null
+                            }
+                            i += 4
+                        }
+                        else -> color = null
+                    }
+                    if (color != null) {
+                        style = if (code == 38) {
+                            style.copy(foreground = color)
+                        } else {
+                            style.copy(background = color)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+            i++
+        }
+    }
+
     var i = 0
-    val text = raw.replace("\r\n", "\n")
-    while (i < text.length) {
-        val c = text[i]
-        if (c == '\u001B' && i + 1 < text.length && text[i + 1] == '[') {
-            var j = i + 2
-            while (j < text.length && text[j] !in '@'..'~') j++
-            if (j >= text.length) break
-            if (text[j] == 'm') {
-                val codes = text.substring(i + 2, j).split(';')
-                    .mapNotNull { it.toIntOrNull() }.ifEmpty { listOf(0) }
-                for (code in codes) {
-                    when {
-                        code == 0 -> { color = null; bold = false }
-                        code == 1 -> bold = true
-                        code == 39 -> color = null
-                        code in SGR_COLORS -> color = SGR_COLORS[code]
+    while (i < raw.length) {
+        val c = raw[i]
+        when {
+            c == '\u001B' && i + 1 < raw.length -> {
+                when (raw[i + 1]) {
+                    '[' -> {
+                        // CSI: パラメータ 0x30-0x3F、中間 0x20-0x2F、終端 0x40-0x7E。
+                        var j = i + 2
+                        while (j < raw.length && raw[j] in '0'..'?') j++
+                        val params = raw.substring(i + 2, j)
+                        while (j < raw.length && raw[j] in ' '..'/') j++
+                        if (j >= raw.length) {
+                            i = raw.length
+                        } else {
+                            if (raw[j] == 'm') applySgr(params)
+                            i = j + 1
+                        }
+                    }
+                    ']', 'P', 'X', '^', '_' -> {
+                        // OSC / DCS / SOS / PM / APC: BEL か ST (ESC \\) まで内容ごと捨てる。
+                        var j = i + 2
+                        var terminated = false
+                        while (j < raw.length) {
+                            if (raw[j] == '\u0007') {
+                                j++
+                                terminated = true
+                                break
+                            }
+                            if (raw[j] == '\u001B' && j + 1 < raw.length && raw[j + 1] == '\\') {
+                                j += 2
+                                terminated = true
+                                break
+                            }
+                            j++
+                        }
+                        i = if (terminated) j else raw.length
+                    }
+                    else -> {
+                        // 文字セット指定など: 中間バイト列 + 終端 1 文字を捨てる。
+                        var j = i + 1
+                        while (j < raw.length && raw[j] in ' '..'/') j++
+                        i = minOf(j + 1, raw.length)
                     }
                 }
             }
-            i = j + 1
-        } else if (c == '\u001B') {
-            i += 2
-        } else if (c == '\r') {
-            builder.append("\n")
-            i++
-        } else {
-            val style = androidx.compose.ui.text.SpanStyle(
-                color = color?.let { androidx.compose.ui.graphics.Color(it) }
-                    ?: androidx.compose.ui.graphics.Color.Unspecified,
-                fontWeight = if (bold) androidx.compose.ui.text.font.FontWeight.Bold else null,
+            c == '\r' -> {
+                // CRLF は改行として扱い、単独の \r は行頭へ戻って上書きする。
+                if (i + 1 < raw.length && raw[i + 1] == '\n') {
+                    line = mutableListOf()
+                    lines += line
+                    column = 0
+                    i += 2
+                } else {
+                    column = 0
+                    i++
+                }
+            }
+            c == '\n' -> {
+                line = mutableListOf()
+                lines += line
+                column = 0
+                i++
+            }
+            c == '\b' -> {
+                if (column > 0) column--
+                i++
+            }
+            c == '\t' -> {
+                val spaces = 8 - (column % 8)
+                repeat(spaces) { putChar(' ') }
+                i++
+            }
+            c < ' ' || c == '\u007F' -> i++
+            else -> {
+                putChar(c)
+                i++
+            }
+        }
+    }
+
+    val builder = androidx.compose.ui.text.AnnotatedString.Builder()
+    lines.forEachIndexed { lineIndex, chars ->
+        if (lineIndex > 0) builder.append("\n")
+        var runStart = 0
+        while (runStart < chars.size) {
+            var runEnd = runStart + 1
+            while (runEnd < chars.size && chars[runEnd].second == chars[runStart].second) {
+                runEnd++
+            }
+            val runStyle = chars[runStart].second
+            builder.pushStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    color = runStyle.foreground
+                        ?.let { androidx.compose.ui.graphics.Color(it) }
+                        ?.copy(alpha = if (runStyle.dim) 0.6f else 1f)
+                        ?: androidx.compose.ui.graphics.Color.Unspecified,
+                    background = runStyle.background
+                        ?.let { androidx.compose.ui.graphics.Color(it) }
+                        ?: androidx.compose.ui.graphics.Color.Unspecified,
+                    fontWeight = if (runStyle.bold) {
+                        androidx.compose.ui.text.font.FontWeight.Bold
+                    } else {
+                        null
+                    },
+                    fontStyle = if (runStyle.italic) {
+                        androidx.compose.ui.text.font.FontStyle.Italic
+                    } else {
+                        null
+                    },
+                    textDecoration = if (runStyle.underline) {
+                        androidx.compose.ui.text.style.TextDecoration.Underline
+                    } else {
+                        null
+                    },
+                ),
             )
-            builder.pushStyle(style)
-            builder.append(c)
+            builder.append(chars.subList(runStart, runEnd).map { it.first }.joinToString(""))
             builder.pop()
-            i++
+            runStart = runEnd
         }
     }
     return builder.toAnnotatedString()
