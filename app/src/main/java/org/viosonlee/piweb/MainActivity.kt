@@ -622,10 +622,12 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 event.optJSONObject("message")?.let { raw ->
                     val streamId = raw.optString("streamId").ifBlank { null }
                         ?: event.optString("streamId").ifBlank { null }
-                    messages += PiWebClient.parseMessage(raw).copy(streamId = streamId)
-                    raw.optJSONObject("details")?.let { details ->
-                        details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
-                    }
+                    val parsed = PiWebClient.parseMessage(raw)
+                    messages += parsed.copy(streamId = streamId)
+                    val ask = raw.optJSONObject("details")?.optJSONObject("ask")
+                        ?.let { parseAskRequest(it) }
+                    if (ask != null) askRequest = ask
+                    else if (parsed.role == "user") askRequest = null
                 }
             }
             // 最終メッセージでストリーミング途中の行を校正する（上流 applyFinalMessage 相当）。
