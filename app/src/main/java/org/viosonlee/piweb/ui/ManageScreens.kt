@@ -177,7 +177,7 @@ private fun ConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(body) },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("実行") } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("执行") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
@@ -227,7 +227,7 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
                                 KeyValueRow("包", current.packageName)
-                                KeyValueRow("生成時刻", current.generatedAt)
+                                KeyValueRow("生成时间", current.generatedAt)
                                 KeyValueRow("最新版本", current.latestVersion)
                                 KeyValueRow(
                                     "刷新",
@@ -249,7 +249,7 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                                     KeyValueRow(
                                         "状态",
                                         when {
-                                            !component.available -> "利用不可"
+                                            !component.available -> "不可用"
                                             component.stale -> "旧版（需要重启）"
                                             else -> "正常"
                                         },
@@ -716,7 +716,7 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
 
     PageScaffold("Pi 包", onBack, onReload = { reload++ }) {
         ErrorText(error)
-        if (busy) Text("実行中…", fontSize = 13.sp)
+        if (busy) Text("运行中…", fontSize = 13.sp)
         if (loading) {
             LoadingBox()
         } else {

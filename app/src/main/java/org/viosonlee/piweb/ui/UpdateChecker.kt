@@ -125,7 +125,11 @@ fun AutoUpdateCheck() {
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        update = runCatching { checkForUpdate() }.getOrNull()
+        when (val result = checkForUpdateResult()) {
+            is UpdateResult.Available -> update = result.info
+            is UpdateResult.Failed -> error = result.reason
+            UpdateResult.UpToDate -> Unit
+        }
     }
 
     val info = update ?: return

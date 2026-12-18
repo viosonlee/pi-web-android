@@ -193,7 +193,7 @@ private fun PiWebApp(context: Context) {
         is Screen.Chat -> ChatScreen(
             client = client,
             session = current.session,
-            onBack = { screen = Screen.Projects },
+            onBack = { screen = Screen.Sessions(current.project, current.workspace) },
         )
     }
 }

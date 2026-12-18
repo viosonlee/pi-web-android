@@ -204,7 +204,7 @@ fun FilesScreen(
                             )
                             Row {
                                 TextButton(onClick = { dialog = FileDialog.Rename(entry) }) {
-                                    Text("名前変更")
+                                    Text("重命名")
                                 }
                                 TextButton(onClick = { dialog = FileDialog.Delete(entry) }) {
                                     Text("删除")
@@ -245,7 +245,7 @@ fun FilesScreen(
             },
         )
         is FileDialog.Rename -> NameDialog(
-            title = "名前変更",
+            title = "重命名",
             initial = current.entry.name,
             onDismiss = { dialog = null },
             onConfirm = { name ->
@@ -353,10 +353,10 @@ private fun FileEditor(
             Text("内容已截断，为只读模式，禁止编辑保存以防数据丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
         when {
-            initial.mediaType == "image" -> ImagePreview(initial.content)
-            initial.mediaType == "pdf" -> PdfPreview(initial.content)
+            initial.mediaType == "image" && initial.content.isNotBlank() -> ImagePreview(initial.content)
+            initial.mediaType == "pdf" && initial.content.isNotBlank() -> PdfPreview(initial.content)
             previewOnly && !initial.truncated -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("二进制文件（暂不支持预览）")
+                Text("服务端未提供文件字节，暂无法预览（上游 API 限制）")
             }
             editing -> OutlinedTextField(
                 value = text,
