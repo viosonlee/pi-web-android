@@ -81,17 +81,19 @@ import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 
 /** Accepts an entry link, a bare token, or a full pi_auth cookie; returns the Cookie header value. */
 private fun normalizeCookie(input: String): String {
-    val trimmed = input.trim()
-    val token = Regex("[0-9a-fA-F]{64}").find(trimmed)?.value
-    return if (token != null) "pi_auth=$token" else trimmed
+    // 貼り付け時の改行・空白混入に耐えるよう、空白を除去してから令牌を探す
+    val compact = input.replace(Regex("\\s+"), "")
+    val token = Regex("[0-9a-fA-F]{64}").find(compact)?.value
+    return if (token != null) "pi_auth=$token" else compact
 }
 
 /** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
 private fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
-    val trimmed = baseUrl.trim().trimEnd('/')
-    if (trimmed.isNotBlank()) return trimmed
-    val match = Regex("https?://[^/\\s]+").find(authInput.trim())
-    return match?.value ?: trimmed
+    val compact = baseUrl.replace(Regex("\\s+"), "")
+    val origin = Regex("https?://[^/]+").find(compact)?.value
+    if (origin != null) return origin
+    val match = Regex("https?://[^/]+").find(authInput.replace(Regex("\\s+"), ""))
+    return match?.value ?: compact.trimEnd('/')
 }
 
 private sealed interface Screen {
@@ -288,7 +290,7 @@ private fun SettingsScreen(
                     ServerProfile(
                         name.trim(),
                         normalizeBaseUrl(baseUrl, cookie),
-                        normalizeCookie(cookie),
+                        normalizeCookie(cookie + baseUrl),
                     ),
                 )
             },
