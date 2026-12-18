@@ -192,7 +192,6 @@ private fun PiWebApp(context: Context) {
     }
 }
 
-@Composable
 private fun loadProfiles(
     prefs: android.content.SharedPreferences,
     current: ServerProfile,
