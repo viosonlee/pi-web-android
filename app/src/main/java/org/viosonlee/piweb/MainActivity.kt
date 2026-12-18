@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -111,7 +113,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            org.viosonlee.piweb.ui.PiWebTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     PiWebApp(this)
                 }
@@ -353,6 +355,7 @@ private fun ProjectsScreen(
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(rows) { (project, workspace) ->
                     Card(
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                             .clickable { onOpenWorkspace(project, workspace) },
                     ) {
@@ -424,6 +427,7 @@ private fun SessionsScreen(
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(sessions) { session ->
                     Card(
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth().clickable { onOpenSession(session) },
                     ) {
                         Column(Modifier.padding(14.dp)) {
@@ -685,38 +689,69 @@ private fun appendDelta(messages: MutableList<ChatMessage>, kind: PartKind, text
 @Composable
 private fun MessageBubble(message: ChatMessage) {
     val isUser = message.role == "user"
+    if (isUser) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
+                modifier = Modifier.fillMaxWidth(0.85f),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    for (part in message.parts) MarkdownText(part.text)
+                }
+            }
+        }
+        return
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             when (message.role) {
-                "user" -> "あなた"
                 "assistant" -> "Pi"
                 "toolResult", "tool" -> "ツール"
                 else -> message.role
             },
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 2.dp),
         )
         for (part in message.parts) {
             when (part.kind) {
-                PartKind.THINKING -> Text(
-                    part.text,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
-                )
-                PartKind.TOOL_CALL -> Text(
-                    "⚙ ${part.toolName ?: "tool"}\n${part.text}",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
-                )
-                PartKind.TOOL_RESULT -> Text(
-                    part.text.take(4000),
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
-                )
+                PartKind.THINKING -> Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                ) {
+                    Text(
+                        part.text,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                PartKind.TOOL_CALL, PartKind.TOOL_RESULT -> Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            part.toolName ?: "tool",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                        Text(
+                            part.text.take(4000),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 else -> MarkdownText(part.text)
             }
         }
