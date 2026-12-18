@@ -346,7 +346,7 @@ class PiWebClient(private val profile: ServerProfile) {
                     }
                 }
             }
-            return ChatMessage(role, parts, o.optString("entryId").ifBlank { null })
+            return ChatMessage(role, parts, o.optString("entryId").ifBlank { null }, o.optString("streamId").ifBlank { null })
         }
     }
 }

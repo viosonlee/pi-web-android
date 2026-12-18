@@ -1021,11 +1021,9 @@ private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObjec
     val finished = parsed.copy(parts = parts, streamId = streamId)
     if (parsed.role != "assistant") {
         // user 等は assistant 行を置換しない。同一内容の直近行があれば重複とみなす。
-        val text = parts.joinToString("") { it.text }
-        val duplicate = messages.takeLast(3).any {
-            it.role == parsed.role && it.parts.joinToString("") { p -> p.text } == text
-        }
-        if (!duplicate) messages += finished
+        val entryId = parsed.entryId
+        val index = if (entryId == null) -1 else messages.indexOfLast { it.entryId == entryId }
+        if (index >= 0) messages[index] = finished else messages += finished
         return
     }
     val index = when {
