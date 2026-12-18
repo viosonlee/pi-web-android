@@ -357,7 +357,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                                             }
                                             .onFailure { error = it.message }
                                     }
-                                }) { Text("健康確認") }
+                                }) { Text("健康检查") }
                                 OutlinedButton(onClick = {
                                     scope.launch {
                                         runCatching { client.machineRuntimeRaw(machine.id, true) }
@@ -632,7 +632,7 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (current != null) {
                     item {
-                        KeyValueRow("runtime 状態", current.runtimeStatus)
+                        KeyValueRow("运行状态", current.runtimeStatus)
                         KeyValueRow("runtime 消息", current.runtimeMessage)
                         if (current.restartRequired) {
                             Text(
@@ -932,7 +932,7 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
                         )
                         OutlinedTextField(
                             value = newValue, onValueChange = { newValue = it },
-                            label = { Text("値") },
+                            label = { Text("值") },
                             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                         )
                         Button(
@@ -964,7 +964,7 @@ private fun ConfigEntryRow(
         Column(Modifier.padding(14.dp)) {
             Text(keyName, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             if (effectiveValue != initialValue) {
-                Text("有効値: $effectiveValue", fontSize = 12.sp)
+                Text("有效值: $effectiveValue", fontSize = 12.sp)
             }
             OutlinedTextField(
                 value = text, onValueChange = { text = it },

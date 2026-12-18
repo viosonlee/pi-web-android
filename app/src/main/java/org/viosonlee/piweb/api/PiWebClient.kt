@@ -108,6 +108,11 @@ class PiWebClient(private val profile: ServerProfile) {
             override fun onMessage(webSocket: WebSocket, text: String) = onMessage(text)
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
                 onClosed(t.message ?: "WebSocket 错误")
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+                onClosed("closed:$code")
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
                 onClosed(reason.ifBlank { "连接已关闭 ($code)" })
         })
@@ -262,6 +267,11 @@ class PiWebClient(private val profile: ServerProfile) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 onClosed(t.message ?: "WebSocket 错误")
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+                onClosed("closed:$code")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

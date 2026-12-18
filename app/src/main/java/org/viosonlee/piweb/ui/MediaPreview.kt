@@ -182,7 +182,7 @@ private fun PdfPageImage(renderer: PdfRenderer, index: Int) {
                 synchronized(renderer) {
                     renderer.openPage(index).use { page ->
                         val width = PDF_PAGE_WIDTH
-                        val height = (page.height.toFloat() / page.width * width).toInt()
+                        val height = minOf((page.height.toFloat() / page.width * width).toInt(), 4000)
                             .coerceAtLeast(1)
                         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(android.graphics.Color.WHITE)

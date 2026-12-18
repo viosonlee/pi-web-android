@@ -137,6 +137,14 @@ private fun PiWebApp(context: Context) {
     }
     val client = remember(profile) { PiWebClient(profile) }
     AutoUpdateCheck()
+    androidx.activity.compose.BackHandler(enabled = screen !is Screen.Projects) {
+        screen = when (val current = screen) {
+            is Screen.Chat -> Screen.Sessions(current.project, current.workspace)
+            is Screen.Files -> Screen.Sessions(current.project, current.workspace)
+            is Screen.Terminal -> Screen.Sessions(current.project, current.workspace)
+            else -> Screen.Projects
+        }
+    }
 
     when (val current = screen) {
         Screen.Settings -> SettingsScreen(
@@ -723,6 +731,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                     error = "同步失败：${e.message}，正在重连…"
                                     socket?.close(1011, "snapshot failed")
                                     scheduleReconnect()
+                                    return@launch
                                 } else {
                                     kotlinx.coroutines.delay(1000L * tries)
                                 }
@@ -1010,6 +1019,15 @@ private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObjec
         return
     }
     val finished = parsed.copy(parts = parts, streamId = streamId)
+    if (parsed.role != "assistant") {
+        // user 等は assistant 行を置換しない。同一内容の直近行があれば重複とみなす。
+        val text = parts.joinToString("") { it.text }
+        val duplicate = messages.takeLast(3).any {
+            it.role == parsed.role && it.parts.joinToString("") { p -> p.text } == text
+        }
+        if (!duplicate) messages += finished
+        return
+    }
     val index = when {
         streamId != null -> messages.indexOfLast {
             it.role == "assistant" && it.streamId == streamId
