@@ -288,8 +288,25 @@ private fun loadAndMigrateProfiles(
 }
 
 private fun persistProfiles(prefs: android.content.SharedPreferences, profiles: List<ServerProfile>) {
+    // 解密失敗分（空 Cookie）で既存の保存値を上書きしない。
+    val existing = runCatching {
+        val arr = org.json.JSONArray(prefs.getString("profiles", "[]"))
+        (0 until arr.length()).associate {
+            val o = arr.getJSONObject(it)
+            o.optString("baseUrl") to o.optString("cookie")
+        }
+    }.getOrDefault(emptyMap())
     val array = org.json.JSONArray()
     for (profile in profiles) {
+        if (profile.cookie.isBlank() && !existing[profile.baseUrl].isNullOrBlank()) {
+            array.put(
+                org.json.JSONObject()
+                    .put("name", profile.name)
+                    .put("baseUrl", profile.baseUrl)
+                    .put("cookie", existing[profile.baseUrl]),
+            )
+            continue
+        }
         array.put(
             org.json.JSONObject()
                 .put("name", profile.name)
@@ -301,6 +318,7 @@ private fun persistProfiles(prefs: android.content.SharedPreferences, profiles: 
 }
 
 private fun persistProfile(prefs: android.content.SharedPreferences, profile: ServerProfile) {
+    if (profile.cookie.isBlank() && !prefs.getString("cookie", "").isNullOrBlank()) return
     prefs.edit()
         .putString("name", profile.name)
         .putString("baseUrl", profile.baseUrl)
