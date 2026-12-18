@@ -84,7 +84,7 @@ import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 private fun normalizeCookie(input: String): String {
     // 貼り付け時の改行・空白混入に耐えるよう、空白を除去してから令牌を探す
     val compact = input.replace(Regex("\\s+"), "")
-    val token = Regex("[0-9a-fA-F]{64}").find(compact)?.value
+    val token = Regex("[0-9a-fA-F]{64}").findAll(compact).lastOrNull()?.value
     return if (token != null) "pi_auth=$token" else compact
 }
 
@@ -246,7 +246,7 @@ private fun SettingsScreen(
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    var cookie by remember { mutableStateOf(initial.cookie) }
+    var cookie by remember { mutableStateOf("") }
     Column(
         modifier = Modifier.fillMaxSize().padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -283,7 +283,7 @@ private fun SettingsScreen(
         )
         OutlinedTextField(
             value = cookie, onValueChange = { cookie = it },
-            label = { Text("入口リンク / 令牌 / pi_auth=令牌") },
+            label = { Text("入口リンクをここに貼り付け（必須）") },
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
@@ -296,7 +296,7 @@ private fun SettingsScreen(
                     ),
                 )
             },
-            enabled = baseUrl.isNotBlank() || cookie.contains("://"),
+            enabled = Regex("[0-9a-fA-F]{64}").containsMatchIn((cookie + baseUrl).replace(Regex("\\s+"), "")),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("保存して接続") }
     }
