@@ -7,7 +7,7 @@ Kotlin + Jetpack Compose で、既存の pi-web / pi-web-sessiond サーバー�
 基準バージョン: pi-web `1.202612.4`。プロトコル契約は上流
 `src/client/src/api/{clients,urls,sockets}.ts` と `src/shared/apiTypes.ts` から抽出する。
 
-## 現在の版（v0.1）
+## 現在の版（v0.2）
 
 - サーバー設定（HTTPS 入口 + Cookie ゲート認証）
 - プロジェクト / ワークスペース一覧
@@ -17,12 +17,12 @@ Kotlin + Jetpack Compose で、既存の pi-web / pi-web-sessiond サーバー�
 
 ## 移植ロードマップ
 
-- [x] Phase 1: 接続・プロジェクト・セッション・チャット基盤
-- [ ] Phase 2: Markdown レンダリング、モデル/思考レベル切替、スラッシュコマンド、ask/dialog 応答
-- [ ] Phase 3: ファイルツリー・プレビュー・編集、アップロード/ダウンロード、添付
-- [ ] Phase 4: ターミナル、Git 操作（worktree・diff）
-- [ ] Phase 5: プラグイン UI、パッケージ管理、モデルプロバイダ認証、設定画面
-- [ ] Phase 6: 通知、バックグラウンド監視、複数サーバー切替の完成
+- [x] 接続・複数サーバー切替、プロジェクト・セッション・チャット基盤
+- [x] Markdown レンダリング、モデル/思考レベル切替、スラッシュコマンド、ask/dialog 応答
+- [x] ファイルツリー・プレビュー・編集・作成・削除・移動
+- [x] ターミナル（paired plugin backend プロトコル）
+- [x] 管理: サーバー状態、遠隔マシン、プロジェクト、プラグイン、パッケージ、設定、プロバイダ認証、通知
+- [ ] 残: 画像/PDF プレビュー、添付アップロード、ANSI カラー描画、プラグイン専用 UI、バックグラウンド通知
 
 ## ビルド
 

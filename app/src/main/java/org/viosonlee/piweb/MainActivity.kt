@@ -53,6 +53,31 @@ import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.api.SessionStatus
 import org.viosonlee.piweb.api.Workspace
+import org.viosonlee.piweb.api.AskRequestInfo
+import org.viosonlee.piweb.api.ModelInfo
+import org.viosonlee.piweb.api.PendingDialogInfo
+import org.viosonlee.piweb.api.SlashCommandInfo
+import org.viosonlee.piweb.api.chatAnswerDialog
+import org.viosonlee.piweb.api.chatCancelAsk
+import org.viosonlee.piweb.api.chatCancelDialog
+import org.viosonlee.piweb.api.chatCommands
+import org.viosonlee.piweb.api.chatModels
+import org.viosonlee.piweb.api.chatRunCommand
+import org.viosonlee.piweb.api.chatSetModel
+import org.viosonlee.piweb.api.chatSetThinkingLevel
+import org.viosonlee.piweb.api.chatStatus
+import org.viosonlee.piweb.api.chatSubmitAsk
+import org.viosonlee.piweb.api.chatThinkingLevels
+import org.viosonlee.piweb.api.parseAskRequest
+import org.viosonlee.piweb.ui.AskCard
+import org.viosonlee.piweb.ui.DialogCard
+import org.viosonlee.piweb.ui.FilesScreen
+import org.viosonlee.piweb.ui.ManageScreen
+import org.viosonlee.piweb.ui.MarkdownText
+import org.viosonlee.piweb.ui.ModelPickerDialog
+import org.viosonlee.piweb.ui.SlashCommandHints
+import org.viosonlee.piweb.ui.TerminalScreen
+import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 
 /** Accepts an entry link, a bare token, or a full pi_auth cookie; returns the Cookie header value. */
 private fun normalizeCookie(input: String): String {
@@ -74,6 +99,9 @@ private sealed interface Screen {
     data object Projects : Screen
     data class Sessions(val project: Project, val workspace: Workspace) : Screen
     data class Chat(val session: SessionInfo) : Screen
+    data class Files(val project: Project, val workspace: Workspace) : Screen
+    data class Terminal(val project: Project, val workspace: Workspace) : Screen
+    data object Manage : Screen
 }
 
 class MainActivity : ComponentActivity() {
@@ -101,6 +129,9 @@ private fun PiWebApp(context: Context) {
             ),
         )
     }
+    var savedProfiles by remember {
+        mutableStateOf(loadProfiles(prefs, profile))
+    }
     var screen by remember {
         mutableStateOf<Screen>(if (profile.baseUrl.isBlank()) Screen.Settings else Screen.Projects)
     }
@@ -109,12 +140,20 @@ private fun PiWebApp(context: Context) {
     when (val current = screen) {
         Screen.Settings -> SettingsScreen(
             initial = profile,
+            savedProfiles = savedProfiles,
+            onSwitch = { chosen ->
+                profile = chosen
+                persistProfile(prefs, chosen)
+                screen = Screen.Projects
+            },
+            onDelete = { target ->
+                savedProfiles = savedProfiles.filter { it.baseUrl != target.baseUrl }
+                persistProfiles(prefs, savedProfiles)
+            },
             onSave = { saved ->
-                prefs.edit()
-                    .putString("name", saved.name)
-                    .putString("baseUrl", saved.baseUrl)
-                    .putString("cookie", saved.cookie)
-                    .apply()
+                savedProfiles = (savedProfiles.filter { it.baseUrl != saved.baseUrl } + saved)
+                persistProfiles(prefs, savedProfiles)
+                persistProfile(prefs, saved)
                 profile = saved
                 screen = Screen.Projects
             },
@@ -124,6 +163,17 @@ private fun PiWebApp(context: Context) {
             serverName = profile.name.ifBlank { profile.baseUrl },
             onOpenSettings = { screen = Screen.Settings },
             onOpenWorkspace = { project, workspace -> screen = Screen.Sessions(project, workspace) },
+            onOpenManage = { screen = Screen.Manage },
+        )
+        Screen.Manage -> ManageScreen(client = client, onBack = { screen = Screen.Projects })
+        is Screen.Files -> FilesScreen(
+            client = client, project = current.project, workspace = current.workspace,
+            onBack = { screen = Screen.Sessions(current.project, current.workspace) },
+        )
+        is Screen.Terminal -> TerminalScreen(
+            client = client, projectId = current.project.id,
+            workspaceId = current.workspace.id, workspacePath = current.workspace.path,
+            onBack = { screen = Screen.Sessions(current.project, current.workspace) },
         )
         is Screen.Sessions -> SessionsScreen(
             client = client,
@@ -131,6 +181,8 @@ private fun PiWebApp(context: Context) {
             workspace = current.workspace,
             onBack = { screen = Screen.Projects },
             onOpenSession = { screen = Screen.Chat(it) },
+            onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
+            onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
         )
         is Screen.Chat -> ChatScreen(
             client = client,
@@ -141,7 +193,54 @@ private fun PiWebApp(context: Context) {
 }
 
 @Composable
-private fun SettingsScreen(initial: ServerProfile, onSave: (ServerProfile) -> Unit) {
+private fun loadProfiles(
+    prefs: android.content.SharedPreferences,
+    current: ServerProfile,
+): List<ServerProfile> {
+    val raw = prefs.getString("profiles", null)
+    val list = mutableListOf<ServerProfile>()
+    if (raw != null) {
+        runCatching {
+            val array = org.json.JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val o = array.getJSONObject(i)
+                list += ServerProfile(o.optString("name"), o.optString("baseUrl"), o.optString("cookie"))
+            }
+        }
+    }
+    if (current.baseUrl.isNotBlank() && list.none { it.baseUrl == current.baseUrl }) list += current
+    return list
+}
+
+private fun persistProfiles(prefs: android.content.SharedPreferences, profiles: List<ServerProfile>) {
+    val array = org.json.JSONArray()
+    for (profile in profiles) {
+        array.put(
+            org.json.JSONObject()
+                .put("name", profile.name)
+                .put("baseUrl", profile.baseUrl)
+                .put("cookie", profile.cookie),
+        )
+    }
+    prefs.edit().putString("profiles", array.toString()).apply()
+}
+
+private fun persistProfile(prefs: android.content.SharedPreferences, profile: ServerProfile) {
+    prefs.edit()
+        .putString("name", profile.name)
+        .putString("baseUrl", profile.baseUrl)
+        .putString("cookie", profile.cookie)
+        .apply()
+}
+
+@Composable
+private fun SettingsScreen(
+    initial: ServerProfile,
+    savedProfiles: List<ServerProfile>,
+    onSwitch: (ServerProfile) -> Unit,
+    onDelete: (ServerProfile) -> Unit,
+    onSave: (ServerProfile) -> Unit,
+) {
     var name by remember { mutableStateOf(initial.name) }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var cookie by remember { mutableStateOf(initial.cookie) }
@@ -150,6 +249,20 @@ private fun SettingsScreen(initial: ServerProfile, onSave: (ServerProfile) -> Un
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("PI WEB サーバー設定", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        if (savedProfiles.isNotEmpty()) {
+            Text("保存済みサーバー", fontWeight = FontWeight.Bold)
+            for (saved in savedProfiles) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(saved.name.ifBlank { saved.baseUrl }, fontWeight = FontWeight.Bold)
+                        Text(saved.baseUrl, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { onSwitch(saved) }) { Text("接続") }
+                    TextButton(onClick = { onDelete(saved) }) { Text("削除") }
+                }
+            }
+            HorizontalDivider()
+        }
         Text(
             "pi-web の HTTPS 入口を指定します。認証欄には入口リンク全体、" +
                 "令牌のみ、pi_auth=令牌 のいずれを貼っても自動で整えます。",
@@ -192,6 +305,7 @@ private fun ProjectsScreen(
     serverName: String,
     onOpenSettings: () -> Unit,
     onOpenWorkspace: (Project, Workspace) -> Unit,
+    onOpenManage: () -> Unit,
 ) {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -224,6 +338,7 @@ private fun ProjectsScreen(
                 Text(serverName, fontSize = 12.sp)
             }
             TextButton(onClick = { reloadKey++ }) { Text("更新") }
+            TextButton(onClick = onOpenManage) { Text("管理") }
             TextButton(onClick = onOpenSettings) { Text("設定") }
         }
         when {
@@ -259,6 +374,8 @@ private fun SessionsScreen(
     workspace: Workspace,
     onBack: () -> Unit,
     onOpenSession: (SessionInfo) -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenTerminal: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
@@ -285,6 +402,8 @@ private fun SessionsScreen(
                 Text(project.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Text(workspace.path, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
+            TextButton(onClick = onOpenFiles) { Text("ファイル") }
+            TextButton(onClick = onOpenTerminal) { Text("端末") }
             Button(onClick = {
                 scope.launch {
                     runCatching { client.startSession(workspace.path) }
@@ -328,6 +447,22 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     var sending by remember { mutableStateOf(false) }
     var watermark by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
+    var models by remember { mutableStateOf<List<ModelInfo>>(emptyList()) }
+    var showModels by remember { mutableStateOf(false) }
+    var thinkingLevels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showThinking by remember { mutableStateOf(false) }
+    var commands by remember { mutableStateOf<List<SlashCommandInfo>>(emptyList()) }
+    var pendingDialogs by remember { mutableStateOf<List<PendingDialogInfo>>(emptyList()) }
+    var askRequest by remember { mutableStateOf<AskRequestInfo?>(null) }
+
+    LaunchedEffect(client, session.id) {
+        runCatching { models = client.chatModels(session) }
+        runCatching { thinkingLevels = client.chatThinkingLevels(session) }
+        runCatching { commands = client.chatCommands(session) }
+    }
+    LaunchedEffect(client, session.id, status.isStreaming) {
+        runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
+    }
 
     fun applyEvent(event: JSONObject) {
         val seq = event.optLong("seq", 0)
@@ -335,7 +470,15 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
         if (seq > watermark) watermark = seq
         when (event.optString("type")) {
             "message.append", "assistant.start" -> {
-                event.optJSONObject("message")?.let { messages += PiWebClient.parseMessage(it) }
+                event.optJSONObject("message")?.let { raw ->
+                    messages += PiWebClient.parseMessage(raw)
+                    raw.optJSONObject("details")?.let { details ->
+                        parseAskRequest(details)?.let { askRequest = it }
+                    }
+                }
+            }
+            "dialog.opened", "dialog.closed" -> scope.launch {
+                runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
             }
             "assistant.delta" -> appendDelta(messages, PartKind.TEXT, event.optString("text"))
             "assistant.thinking.delta" -> appendDelta(messages, PartKind.THINKING, event.optString("text"))
@@ -398,6 +541,8 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     fontSize = 11.sp,
                 )
             }
+            TextButton(onClick = { showModels = true }) { Text("モデル") }
+            TextButton(onClick = { showThinking = true }) { Text("思考") }
             if (status.isStreaming) {
                 OutlinedButton(onClick = {
                     scope.launch { runCatching { client.abort(session) } }
@@ -413,6 +558,74 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(messages) { message -> MessageBubble(message) }
+        }
+        for (dialog in pendingDialogs) {
+            DialogCard(
+                dialog = dialog,
+                onAnswer = { value ->
+                    scope.launch {
+                        runCatching { client.chatAnswerDialog(session, dialog.dialogId, value) }
+                        runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
+                    }
+                },
+                onCancel = {
+                    scope.launch {
+                        runCatching { client.chatCancelDialog(session, dialog.dialogId) }
+                        runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
+                    }
+                },
+            )
+        }
+        askRequest?.let { ask ->
+            AskCard(
+                request = ask,
+                onSubmit = { answers ->
+                    scope.launch {
+                        runCatching { client.chatSubmitAsk(session, ask.askId, answers) }
+                            .onSuccess { askRequest = null }
+                            .onFailure { error = it.message }
+                    }
+                },
+                onCancel = {
+                    scope.launch {
+                        runCatching { client.chatCancelAsk(session, ask.askId) }
+                        askRequest = null
+                    }
+                },
+            )
+        }
+        SlashCommandHints(
+            query = draft,
+            commands = commands,
+            onPick = { draft = "/${it.name} " },
+        )
+        if (showModels) {
+            ModelPickerDialog(
+                models = models,
+                currentKey = status.modelLabel,
+                onDismiss = { showModels = false },
+                onPick = { model ->
+                    showModels = false
+                    scope.launch {
+                        runCatching { client.chatSetModel(session, model.provider, model.id) }
+                            .onFailure { error = it.message }
+                    }
+                },
+            )
+        }
+        if (showThinking) {
+            ThinkingLevelPickerDialog(
+                levels = thinkingLevels,
+                current = status.thinkingLevel,
+                onDismiss = { showThinking = false },
+                onPick = { level ->
+                    showThinking = false
+                    scope.launch {
+                        runCatching { client.chatSetThinkingLevel(session, level) }
+                            .onFailure { error = it.message }
+                    }
+                },
+            )
         }
         HorizontalDivider()
         Row(
@@ -434,7 +647,10 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     draft = ""
                     sending = true
                     scope.launch {
-                        runCatching { client.prompt(session, text) }
+                        runCatching {
+                            if (text.startsWith("/")) client.chatRunCommand(session, text)
+                            else client.prompt(session, text)
+                        }
                             .onFailure {
                                 error = "送信結果が不確実です: ${it.message}。再送前に履歴を確認してください"
                                 draft = text
@@ -498,7 +714,7 @@ private fun MessageBubble(message: ChatMessage) {
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
                 )
-                else -> Text(part.text, fontSize = 15.sp)
+                else -> MarkdownText(part.text)
             }
         }
     }

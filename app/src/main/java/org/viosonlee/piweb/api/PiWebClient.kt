@@ -38,6 +38,52 @@ class PiWebClient(private val profile: ServerProfile) {
         return builder
     }
 
+    /** Raw authenticated request for feature modules; path is relative to the base URL. */
+    suspend fun rawRequest(
+        method: String,
+        path: String,
+        jsonBody: JSONObject? = null,
+        textBody: String? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val builder = requestBuilder(path)
+        when {
+            jsonBody != null -> builder.method(method, jsonBody.toString().toRequestBody(JSON_MEDIA))
+            textBody != null -> builder.method(
+                method,
+                textBody.toRequestBody("text/plain; charset=utf-8".toMediaType()),
+            )
+            method == "GET" -> builder.get()
+            method == "DELETE" -> builder.delete()
+            else -> builder.method(method, ByteArray(0).toRequestBody(null))
+        }
+        http.newCall(builder.build()).execute().use { response ->
+            checkResponse(response)
+            response.body?.string() ?: "{}"
+        }
+    }
+
+    fun wsUrl(path: String): String =
+        base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://") + "/" + path
+
+    fun cookieHeader(): String = profile.cookie
+
+    fun newWebSocket(
+        path: String,
+        onMessage: (String) -> Unit,
+        onClosed: (String) -> Unit,
+    ): WebSocket {
+        val request = Request.Builder().url(wsUrl(path)).apply {
+            if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
+        }.build()
+        return http.newWebSocket(request, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) = onMessage(text)
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+                onClosed(t.message ?: "WebSocket エラー")
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+                onClosed(reason.ifBlank { "接続が閉じられました ($code)" })
+        })
+    }
+
     private suspend fun getJson(path: String): String = withContext(Dispatchers.IO) {
         http.newCall(requestBuilder(path).get().build()).execute().use { response ->
             checkResponse(response)
