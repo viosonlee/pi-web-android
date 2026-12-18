@@ -130,7 +130,7 @@ private fun PiWebApp(context: Context) {
             ServerProfile(
                 name = prefs.getString("name", "") ?: "",
                 baseUrl = prefs.getString("baseUrl", "") ?: "",
-                cookie = prefs.getString("cookie", "") ?: "",
+                cookie = org.viosonlee.piweb.api.SecureStore.decrypt(prefs.getString("cookie", "") ?: ""),
             ),
         )
     }
@@ -209,7 +209,7 @@ private fun loadProfiles(
             val array = org.json.JSONArray(raw)
             for (i in 0 until array.length()) {
                 val o = array.getJSONObject(i)
-                list += ServerProfile(o.optString("name"), o.optString("baseUrl"), o.optString("cookie"))
+                list += ServerProfile(o.optString("name"), o.optString("baseUrl"), org.viosonlee.piweb.api.SecureStore.decrypt(o.optString("cookie")))
             }
         }
     }
@@ -224,7 +224,7 @@ private fun persistProfiles(prefs: android.content.SharedPreferences, profiles: 
             org.json.JSONObject()
                 .put("name", profile.name)
                 .put("baseUrl", profile.baseUrl)
-                .put("cookie", profile.cookie),
+                .put("cookie", org.viosonlee.piweb.api.SecureStore.encrypt(profile.cookie)),
         )
     }
     prefs.edit().putString("profiles", array.toString()).apply()
@@ -234,7 +234,7 @@ private fun persistProfile(prefs: android.content.SharedPreferences, profile: Se
     prefs.edit()
         .putString("name", profile.name)
         .putString("baseUrl", profile.baseUrl)
-        .putString("cookie", profile.cookie)
+        .putString("cookie", org.viosonlee.piweb.api.SecureStore.encrypt(profile.cookie))
         .apply()
 }
 

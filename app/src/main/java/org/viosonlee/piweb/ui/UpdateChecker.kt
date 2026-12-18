@@ -35,6 +35,19 @@ private const val RELEASES_API =
 
 data class UpdateInfo(val tag: String, val versionCode: Int, val apkUrl: String, val notes: String)
 
+sealed interface UpdateResult {
+    data class Available(val info: UpdateInfo) : UpdateResult
+    data object UpToDate : UpdateResult
+    data class Failed(val reason: String) : UpdateResult
+}
+
+suspend fun checkForUpdateResult(): UpdateResult = withContext(Dispatchers.IO) {
+    runCatching {
+        val info = checkForUpdate()
+        if (info == null) UpdateResult.UpToDate else UpdateResult.Available(info)
+    }.getOrElse { UpdateResult.Failed(it.message ?: "检查失败") }
+}
+
 suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
     val client = OkHttpClient()
     val request = Request.Builder()
@@ -42,7 +55,7 @@ suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
         .header("Accept", "application/vnd.github+json")
         .build()
     client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) return@withContext null
+        if (!response.isSuccessful) throw IllegalStateException("更新源不可访问：HTTP ${response.code}（仓库私有或无发布）")
         val root = JSONObject(response.body?.string() ?: return@withContext null)
         val tag = root.optString("tag_name")
         // タグ形式 v<versionName>-<versionCode>、例 v0.2.2-5
