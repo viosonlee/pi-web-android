@@ -877,7 +877,7 @@ private fun ConfigPage(client: PiWebClient, onBack: () -> Unit) {
 
     fun unsetEntry(key: String) {
         scope.launch {
-            runCatching { client.updateConfig(null, listOf(key)) }
+            runCatching { client.updateConfig(null, listOf("/" + key.replace("~", "~0").replace("/", "~1"))) }
                 .onSuccess { info = it }
                 .onFailure { error = it.message }
         }

@@ -618,7 +618,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                         ?: event.optString("streamId").ifBlank { null }
                     messages += PiWebClient.parseMessage(raw).copy(streamId = streamId)
                     raw.optJSONObject("details")?.let { details ->
-                        parseAskRequest(details)?.let { askRequest = it }
+                        parseAskRequest(details.optJSONObject("ask") ?: details)?.let { askRequest = it }
                     }
                 }
             }
