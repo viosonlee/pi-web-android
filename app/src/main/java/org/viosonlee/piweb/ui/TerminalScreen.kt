@@ -104,7 +104,7 @@ fun TerminalScreen(
                         rows = rows,
                         onOutput = { chunk ->
                             scope.launch {
-                                output = (output + stripAnsi(chunk)).takeLast(MAX_OUTPUT_CHARS)
+                                output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
                             }
                         },
                         onExit = { code ->
@@ -191,7 +191,7 @@ fun TerminalScreen(
                 }
             }
             Text(
-                text = output.ifBlank { "（无输出，点「新建」创建终端）" },
+                text = if (output.isBlank()) androidx.compose.ui.text.AnnotatedString("（无输出，点「新建」创建终端）") else ansiAnnotated(output),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(4.dp),
@@ -260,4 +260,57 @@ fun TerminalScreen(
             ) { Text("发送") }
         }
     }
+}
+
+private val SGR_COLORS = mapOf(
+    30 to 0xFF000000, 31 to 0xFFF87171, 32 to 0xFF4ADE80, 33 to 0xFFFBBF24,
+    34 to 0xFF60A5FA, 35 to 0xFFE879F9, 36 to 0xFF22D3EE, 37 to 0xFFE6EDF3,
+    90 to 0xFF9FB0C1, 91 to 0xFFFCA5A5, 92 to 0xFF86EFAC, 93 to 0xFFFDE68A,
+    94 to 0xFF93C5FD, 95 to 0xFFF0ABFC, 96 to 0xFF67E8F9, 97 to 0xFFFFFFFF,
+)
+
+/** SGR 颜色解析为 AnnotatedString，其余 CSI/OSC 剥离，\r 回车覆盖行首。 */
+private fun ansiAnnotated(raw: String): androidx.compose.ui.text.AnnotatedString {
+    val builder = androidx.compose.ui.text.AnnotatedString.Builder()
+    var color: Long? = null
+    var bold = false
+    var i = 0
+    val text = raw.replace("\r\n", "\n")
+    while (i < text.length) {
+        val c = text[i]
+        if (c == '\u001B' && i + 1 < text.length && text[i + 1] == '[') {
+            var j = i + 2
+            while (j < text.length && text[j] !in '@'..'~') j++
+            if (j >= text.length) break
+            if (text[j] == 'm') {
+                val codes = text.substring(i + 2, j).split(';')
+                    .mapNotNull { it.toIntOrNull() }.ifEmpty { listOf(0) }
+                for (code in codes) {
+                    when {
+                        code == 0 -> { color = null; bold = false }
+                        code == 1 -> bold = true
+                        code == 39 -> color = null
+                        code in SGR_COLORS -> color = SGR_COLORS[code]
+                    }
+                }
+            }
+            i = j + 1
+        } else if (c == '\u001B') {
+            i += 2
+        } else if (c == '\r') {
+            builder.append("\n")
+            i++
+        } else {
+            val style = androidx.compose.ui.text.SpanStyle(
+                color = color?.let { androidx.compose.ui.graphics.Color(it) }
+                    ?: androidx.compose.ui.graphics.Color.Unspecified,
+                fontWeight = if (bold) androidx.compose.ui.text.font.FontWeight.Bold else null,
+            )
+            builder.pushStyle(style)
+            builder.append(c)
+            builder.pop()
+            i++
+        }
+    }
+    return builder.toAnnotatedString()
 }
