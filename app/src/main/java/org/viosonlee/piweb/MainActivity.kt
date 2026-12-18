@@ -912,7 +912,10 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     scope.launch {
                         runCatching {
                             when {
-                                text.startsWith("/") -> client.chatRunCommand(session, text)
+                                text.startsWith("/") -> {
+                                    val result = client.chatRunCommand(session, text)
+                                    result.message?.takeIf { it.isNotBlank() }?.let { error = it }
+                                }
                                 sentAttachment == null -> client.prompt(session, text)
                                 sentAttachment.isInlineImage -> client.prompt(
                                     session, text,
@@ -1040,7 +1043,16 @@ private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObjec
     if (parsed.role != "assistant") {
         // user 等は assistant 行を置換しない。同一内容の直近行があれば重複とみなす。
         val entryId = parsed.entryId
-        val index = if (entryId == null) -1 else messages.indexOfLast { it.entryId == entryId }
+        val index = if (entryId != null) {
+            messages.indexOfLast { it.entryId == entryId }
+        } else {
+            // entryId 無しの回显は直近の同ロール・同文行を正式行で置換する。
+            val text = parts.joinToString("") { it.text }
+            val last = messages.lastOrNull()
+            if (last != null && last.role == parsed.role && last.entryId == null &&
+                last.parts.joinToString("") { it.text } == text
+            ) messages.lastIndex else -1
+        }
         if (index >= 0) messages[index] = finished else messages += finished
         return
     }
