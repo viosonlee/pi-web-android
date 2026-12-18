@@ -177,6 +177,7 @@ fun PdfPreview(client: PiWebClient, projectId: String, workspaceId: String, path
 @Composable
 private fun PdfPageImage(renderer: PdfRenderer, index: Int) {
     val bitmap by produceState<Bitmap?>(null, renderer, index) {
+        var failed = false
         value = withContext(Dispatchers.IO) {
             runCatching {
                 synchronized(renderer) {
@@ -190,11 +191,14 @@ private fun PdfPageImage(renderer: PdfRenderer, index: Int) {
                         bitmap
                     }
                 }
-            }.getOrNull()
+            }.getOrElse { failed = true; null }
         }
+        if (failed) value = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
     val current = bitmap
-    if (current == null) {
+    if (current != null && current.width == 1 && current.height == 1) {
+        Text("本页渲染失败", modifier = Modifier.padding(24.dp))
+    } else if (current == null) {
         Box(
             modifier = Modifier.fillMaxWidth().padding(24.dp),
             contentAlignment = Alignment.Center,
