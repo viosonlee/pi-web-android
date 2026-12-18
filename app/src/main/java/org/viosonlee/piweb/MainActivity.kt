@@ -625,6 +625,9 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             // 最終メッセージでストリーミング途中の行を校正する（上流 applyFinalMessage 相当）。
             "message.end" -> event.optJSONObject("message")?.let { raw ->
                 applyFinalMessage(messages, raw)
+                raw.optJSONObject("details")?.let { details ->
+                    parseAskRequest(details.optJSONObject("ask") ?: details)?.let { askRequest = it }
+                }
             }
             "dialog.opened", "dialog.closed" -> scope.launch {
                 runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
@@ -668,6 +671,9 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 val index = if (toolCallId == null) -1 else
                     messages.indexOfLast { it.streamId == toolCallId }
                 if (index >= 0) messages[index] = finished else messages += finished
+                event.optJSONObject("details")?.let { details ->
+                    parseAskRequest(details.optJSONObject("ask") ?: details)?.let { askRequest = it }
+                }
             }
             "status.update" -> status = PiWebClient.parseStatus(event.optJSONObject("status"))
             "agent.start" -> status = status.copy(isStreaming = true)
