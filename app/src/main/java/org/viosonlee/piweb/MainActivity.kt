@@ -76,6 +76,7 @@ import org.viosonlee.piweb.ui.ManageScreen
 import org.viosonlee.piweb.ui.MarkdownText
 import org.viosonlee.piweb.ui.ModelPickerDialog
 import org.viosonlee.piweb.ui.SlashCommandHints
+import org.viosonlee.piweb.ui.AutoUpdateCheck
 import org.viosonlee.piweb.ui.TerminalScreen
 import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 
@@ -138,6 +139,7 @@ private fun PiWebApp(context: Context) {
         mutableStateOf<Screen>(if (profile.baseUrl.isBlank()) Screen.Settings else Screen.Projects)
     }
     val client = remember(profile) { PiWebClient(profile) }
+    AutoUpdateCheck()
 
     when (val current = screen) {
         Screen.Settings -> SettingsScreen(
