@@ -169,8 +169,14 @@ class PiWebClient(private val profile: ServerProfile) {
         )
     }
 
-    suspend fun prompt(session: SessionInfo, text: String, machineId: String = "local") {
+    suspend fun prompt(
+        session: SessionInfo,
+        text: String,
+        machineId: String = "local",
+        attachments: org.json.JSONArray? = null,
+    ) {
         val body = JSONObject().put("cwd", session.cwd).put("text", text)
+        if (attachments != null && attachments.length() > 0) body.put("attachments", attachments)
         postJson("api/machines/$machineId/sessions/${enc(session.id)}/prompt", body)
     }
 

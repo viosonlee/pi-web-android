@@ -461,6 +461,31 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     var commands by remember { mutableStateOf<List<SlashCommandInfo>>(emptyList()) }
     var pendingDialogs by remember { mutableStateOf<List<PendingDialogInfo>>(emptyList()) }
     var askRequest by remember { mutableStateOf<AskRequestInfo?>(null) }
+    var attachment by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var attachmentName by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val pickAttachment = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val resolver = context.contentResolver
+                    val mime = resolver.getType(uri) ?: "application/octet-stream"
+                    val bytes = resolver.openInputStream(uri)?.readBytes()
+                        ?: throw IllegalStateException("无法读取文件")
+                    require(bytes.size <= 10 * 1024 * 1024) { "附件超过 10MB" }
+                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
+                    attachment = org.json.JSONObject()
+                        .put("kind", if (mime.startsWith("image/")) "image" else "file")
+                        .put("mimeType", mime)
+                        .put("data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                        .put("name", name)
+                    attachmentName = name
+                }.onFailure { error = it.message }
+            }
+        }
+    }
 
     LaunchedEffect(client, session.id) {
         runCatching { models = client.chatModels(session) }
@@ -659,12 +684,19 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 },
             )
         }
+        attachmentName?.let { name ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("附件：$name", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { attachment = null; attachmentName = null }) { Text("移除") }
+            }
+        }
         HorizontalDivider()
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            OutlinedButton(onClick = { pickAttachment.launch("*/*") }) { Text("附件") }
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -677,11 +709,17 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 onClick = {
                     val text = draft.trim()
                     draft = ""
+                    val sentAttachment = attachment
+                    attachment = null
+                    attachmentName = null
                     sending = true
                     scope.launch {
                         runCatching {
                             if (text.startsWith("/")) client.chatRunCommand(session, text)
-                            else client.prompt(session, text)
+                            else client.prompt(
+                                session, text,
+                                attachments = sentAttachment?.let { org.json.JSONArray().put(it) },
+                            )
                         }
                             .onFailure {
                                 error = "发送结果不确定：${it.message}。重发前请先确认历史"

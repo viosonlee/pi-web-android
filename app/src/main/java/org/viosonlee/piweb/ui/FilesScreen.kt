@@ -353,14 +353,10 @@ private fun FileEditor(
             Text("内容已截断，为只读模式，禁止编辑保存以防数据丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
         when {
+            initial.mediaType == "image" -> ImagePreview(initial.content)
+            initial.mediaType == "pdf" -> PdfPreview(initial.content)
             previewOnly && !initial.truncated -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    when (initial.mediaType) {
-                        "image" -> "图片文件（暂不支持预览）"
-                        "pdf" -> "PDF 文件（暂不支持预览）"
-                        else -> "二进制文件（暂不支持预览）"
-                    },
-                )
+                Text("二进制文件（暂不支持预览）")
             }
             editing -> OutlinedTextField(
                 value = text,
