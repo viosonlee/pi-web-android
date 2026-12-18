@@ -1,0 +1,238 @@
+package org.viosonlee.piweb.api
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+/**
+ * Native client for the pi-web Web/API (jmfederico/pi-web, baseline 1.202612.4).
+ *
+ * Contract extracted from upstream src/client/src/api/{clients,urls,sockets}.ts
+ * and src/shared/apiTypes.ts. All paths are machine-scoped:
+ * api/machines/{machineId}/... with machineId "local" for the gateway itself.
+ */
+class PiWebClient(private val profile: ServerProfile) {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    private val base: String = profile.baseUrl.trimEnd('/')
+
+    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun requestBuilder(path: String): Request.Builder {
+        val builder = Request.Builder().url("$base/$path")
+        if (profile.cookie.isNotBlank()) builder.header("Cookie", profile.cookie)
+        return builder
+    }
+
+    private suspend fun getJson(path: String): String = withContext(Dispatchers.IO) {
+        http.newCall(requestBuilder(path).get().build()).execute().use { response ->
+            checkResponse(response)
+            response.body?.string() ?: throw PiWebException("空のレスポンス")
+        }
+    }
+
+    private suspend fun postJson(path: String, body: JSONObject): String = withContext(Dispatchers.IO) {
+        val request = requestBuilder(path)
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        http.newCall(request).execute().use { response ->
+            checkResponse(response)
+            response.body?.string() ?: "{}"
+        }
+    }
+
+    private fun checkResponse(response: Response) {
+        if (response.isSuccessful) return
+        val detail = runCatching { response.body?.string() }.getOrNull().orEmpty()
+        throw PiWebException(
+            when (response.code) {
+                401, 403 -> "認証エラー (${response.code})。Cookie を確認してください"
+                else -> "HTTP ${response.code}: ${detail.take(200)}"
+            },
+        )
+    }
+
+    suspend fun projects(machineId: String = "local"): List<Project> {
+        val array = JSONArray(getJson("api/machines/$machineId/projects"))
+        return List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Project(o.getString("id"), o.optString("name"), o.optString("path"))
+        }
+    }
+
+    suspend fun workspaces(projectId: String, machineId: String = "local"): List<Workspace> {
+        val root = JSONObject(getJson("api/machines/$machineId/projects/${enc(projectId)}/workspaces"))
+        val array = root.optJSONArray("workspaces") ?: JSONArray()
+        return List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Workspace(
+                id = o.getString("id"),
+                projectId = o.optString("projectId", projectId),
+                path = o.optString("path"),
+                label = o.optString("label"),
+                isMain = o.optBoolean("isMain"),
+            )
+        }
+    }
+
+    suspend fun sessions(cwd: String, machineId: String = "local"): List<SessionInfo> {
+        val array = JSONArray(getJson("api/machines/$machineId/sessions?cwd=${enc(cwd)}"))
+        return List(array.length()) { i -> parseSessionInfo(array.getJSONObject(i)) }
+            .sortedByDescending { it.modified }
+    }
+
+    suspend fun startSession(cwd: String, machineId: String = "local"): SessionInfo {
+        val body = JSONObject().put("cwd", cwd)
+        return parseSessionInfo(JSONObject(postJson("api/machines/$machineId/sessions", body)))
+    }
+
+    suspend fun transcriptSnapshot(
+        session: SessionInfo,
+        limit: Int = 100,
+        machineId: String = "local",
+    ): TranscriptSnapshot {
+        val path = "api/machines/$machineId/sessions/${enc(session.id)}/transcript-snapshot" +
+            "?cwd=${enc(session.cwd)}&limit=$limit&media=reference"
+        val root = JSONObject(getJson(path))
+        val page = root.getJSONObject("page")
+        val messagesArray = page.optJSONArray("messages") ?: JSONArray()
+        val messages = List(messagesArray.length()) { i ->
+            parseMessage(messagesArray.optJSONObject(i) ?: JSONObject())
+        }
+        val partial = root.optJSONObject("partial")?.let { parseMessage(it) }
+        return TranscriptSnapshot(
+            messages = messages,
+            total = page.optInt("total", messages.size),
+            status = parseStatus(root.optJSONObject("status")),
+            seq = root.optLong("seq", 0),
+            partial = partial,
+        )
+    }
+
+    suspend fun prompt(session: SessionInfo, text: String, machineId: String = "local") {
+        val body = JSONObject().put("cwd", session.cwd).put("text", text)
+        postJson("api/machines/$machineId/sessions/${enc(session.id)}/prompt", body)
+    }
+
+    suspend fun abort(session: SessionInfo, machineId: String = "local") {
+        val body = JSONObject().put("cwd", session.cwd)
+        postJson("api/machines/$machineId/sessions/${enc(session.id)}/abort", body)
+    }
+
+    /**
+     * Opens the per-session event WebSocket. Events are SessionUiEvent JSON
+     * objects with a monotonic per-session `seq` watermark.
+     */
+    fun sessionEvents(
+        session: SessionInfo,
+        machineId: String = "local",
+        onEvent: (JSONObject) -> Unit,
+        onClosed: (String) -> Unit,
+    ): WebSocket {
+        val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+        val url = "$wsBase/api/machines/$machineId/sessions/${enc(session.id)}/events" +
+            "?cwd=${enc(session.cwd)}&media=reference"
+        val request = Request.Builder().url(url).apply {
+            if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
+        }.build()
+        return http.newWebSocket(request, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching { onEvent(JSONObject(text)) }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onClosed(t.message ?: "WebSocket エラー")
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onClosed(reason.ifBlank { "接続が閉じられました ($code)" })
+            }
+        })
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        fun parseSessionInfo(o: JSONObject): SessionInfo = SessionInfo(
+            id = o.getString("id"),
+            cwd = o.optString("cwd"),
+            name = o.optString("name").ifBlank { null },
+            created = o.optString("created"),
+            modified = o.optString("modified"),
+            messageCount = o.optInt("messageCount"),
+            firstMessage = o.optString("firstMessage"),
+            archived = o.optBoolean("archived"),
+        )
+
+        fun parseStatus(o: JSONObject?): SessionStatus {
+            if (o == null) return SessionStatus(false, false, null, null)
+            val model = o.optJSONObject("model")
+            val modelLabel = model?.let {
+                listOf(it.optString("provider"), it.optString("id"))
+                    .filter { part -> part.isNotBlank() }
+                    .joinToString("/")
+                    .ifBlank { null }
+            }
+            return SessionStatus(
+                isStreaming = o.optBoolean("isStreaming"),
+                isCompacting = o.optBoolean("isCompacting"),
+                modelLabel = modelLabel,
+                thinkingLevel = o.optString("thinkingLevel").ifBlank { null },
+            )
+        }
+
+        /** Parses a Pi AgentMessage: {role, content: string | parts[]}. */
+        fun parseMessage(o: JSONObject): ChatMessage {
+            val role = o.optString("role", "unknown")
+            val parts = mutableListOf<ChatPart>()
+            when (val content = o.opt("content")) {
+                is String -> if (content.isNotBlank()) {
+                    parts += ChatPart(
+                        if (role == "toolResult") PartKind.TOOL_RESULT else PartKind.TEXT,
+                        content,
+                        o.optString("toolName").ifBlank { null },
+                    )
+                }
+                is JSONArray -> for (i in 0 until content.length()) {
+                    val part = content.optJSONObject(i) ?: continue
+                    when (part.optString("type")) {
+                        "text" -> part.optString("text").takeIf { it.isNotBlank() }?.let {
+                            parts += ChatPart(
+                                if (role == "toolResult") PartKind.TOOL_RESULT else PartKind.TEXT,
+                                it,
+                                o.optString("toolName").ifBlank { null },
+                            )
+                        }
+                        "thinking" -> part.optString("thinking").takeIf { it.isNotBlank() }?.let {
+                            parts += ChatPart(PartKind.THINKING, it)
+                        }
+                        "toolCall" -> parts += ChatPart(
+                            PartKind.TOOL_CALL,
+                            part.optJSONObject("arguments")?.toString(2) ?: "",
+                            part.optString("name").ifBlank { null },
+                        )
+                        "image" -> parts += ChatPart(PartKind.OTHER, "[画像]")
+                        else -> Unit
+                    }
+                }
+            }
+            return ChatMessage(role, parts, o.optString("entryId").ifBlank { null })
+        }
+    }
+}
+
+class PiWebException(message: String) : Exception(message)

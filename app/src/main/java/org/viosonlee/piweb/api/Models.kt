@@ -1,0 +1,58 @@
+package org.viosonlee.piweb.api
+
+data class ServerProfile(
+    val name: String,
+    val baseUrl: String,
+    /** Full Cookie header value for the reverse-proxy gate, e.g. "pi_auth=...". */
+    val cookie: String,
+)
+
+data class Project(val id: String, val name: String, val path: String)
+
+data class Workspace(
+    val id: String,
+    val projectId: String,
+    val path: String,
+    val label: String,
+    val isMain: Boolean,
+)
+
+data class SessionInfo(
+    val id: String,
+    val cwd: String,
+    val name: String?,
+    val created: String,
+    val modified: String,
+    val messageCount: Int,
+    val firstMessage: String,
+    val archived: Boolean,
+) {
+    val title: String get() = name?.takeIf { it.isNotBlank() } ?: firstMessage.ifBlank { id }
+}
+
+enum class PartKind { TEXT, THINKING, TOOL_CALL, TOOL_RESULT, OTHER }
+
+data class ChatPart(val kind: PartKind, val text: String, val toolName: String? = null)
+
+data class ChatMessage(
+    val role: String,
+    val parts: List<ChatPart>,
+    val entryId: String? = null,
+) {
+    val plainText: String get() = parts.joinToString("\n") { it.text }
+}
+
+data class SessionStatus(
+    val isStreaming: Boolean,
+    val isCompacting: Boolean,
+    val modelLabel: String?,
+    val thinkingLevel: String?,
+)
+
+data class TranscriptSnapshot(
+    val messages: List<ChatMessage>,
+    val total: Int,
+    val status: SessionStatus,
+    val seq: Long,
+    val partial: ChatMessage?,
+)
