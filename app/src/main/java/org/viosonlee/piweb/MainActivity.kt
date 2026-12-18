@@ -103,7 +103,7 @@ private sealed interface Screen {
     data object Settings : Screen
     data object Projects : Screen
     data class Sessions(val project: Project, val workspace: Workspace) : Screen
-    data class Chat(val session: SessionInfo) : Screen
+    data class Chat(val session: SessionInfo, val project: Project, val workspace: Workspace) : Screen
     data class Files(val project: Project, val workspace: Workspace) : Screen
     data class Terminal(val project: Project, val workspace: Workspace) : Screen
     data object Manage : Screen
@@ -186,7 +186,7 @@ private fun PiWebApp(context: Context) {
             project = current.project,
             workspace = current.workspace,
             onBack = { screen = Screen.Projects },
-            onOpenSession = { screen = Screen.Chat(it) },
+            onOpenSession = { screen = Screen.Chat(it, current.project, current.workspace) },
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
         )
@@ -409,7 +409,7 @@ private fun SessionsScreen(
                 Text(workspace.path, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
             TextButton(onClick = onOpenFiles) { Text("文件") }
-            TextButton(onClick = onOpenTerminal) { Text("端末") }
+            TextButton(onClick = onOpenTerminal) { Text("终端") }
             Button(onClick = {
                 scope.launch {
                     runCatching { client.startSession(workspace.path) }
@@ -507,25 +507,50 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
 
     DisposableEffect(client, session.id) {
         var socket: WebSocket? = null
-        val job = scope.launch {
-            try {
-                val snapshot = client.transcriptSnapshot(session)
-                messages.clear()
-                messages += snapshot.messages
-                snapshot.partial?.let { messages += it }
-                status = snapshot.status
-                watermark = snapshot.seq
-                socket = client.sessionEvents(
-                    session,
-                    onEvent = { event -> scope.launch { applyEvent(event) } },
-                    onClosed = { reason -> scope.launch { error = "连接断开：$reason（返回重开可重新同步）" } },
-                )
-            } catch (e: Exception) {
-                error = e.message
+        var disposed = false
+        // 先建 WS 缓冲事件，再取快照，避免快照与订阅之间的事件丢失；断线自动重连并重新同步
+        fun connect(attempt: Int) {
+            val buffered = mutableListOf<JSONObject>()
+            var live = false
+            socket = client.sessionEvents(
+                session,
+                onEvent = { event ->
+                    scope.launch {
+                        if (live) applyEvent(event) else buffered += event
+                    }
+                },
+                onClosed = { reason ->
+                    scope.launch {
+                        if (!disposed) {
+                            error = "连接断开，正在自动重连…"
+                            kotlinx.coroutines.delay(minOf(1000L * (1 shl minOf(attempt, 4)), 15000L))
+                            if (!disposed) connect(attempt + 1)
+                        }
+                    }
+                },
+            )
+            scope.launch {
+                try {
+                    val snapshot = client.transcriptSnapshot(session)
+                    messages.clear()
+                    messages += snapshot.messages
+                    snapshot.partial?.let { messages += it }
+                    status = snapshot.status
+                    watermark = snapshot.seq
+                    error = null
+                    live = true
+                    buffered.filter { it.optLong("seq", 0) > snapshot.seq }
+                        .sortedBy { it.optLong("seq", 0) }
+                        .forEach { applyEvent(it) }
+                    buffered.clear()
+                } catch (e: Exception) {
+                    error = e.message
+                }
             }
         }
+        connect(0)
         onDispose {
-            job.cancel()
+            disposed = true
             socket?.close(1000, "leave")
         }
     }
@@ -542,7 +567,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 Text(
                     listOfNotNull(
                         status.modelLabel,
-                        status.thinkingLevel?.let { "thinking: $it" },
+                        status.thinkingLevel?.let { "思考：$it" },
                         if (status.isStreaming) "运行中" else null,
                     ).joinToString(" · "),
                     fontSize = 11.sp,
@@ -745,7 +770,7 @@ private fun MessageBubble(message: ChatMessage) {
                         )
                         var expanded by remember { mutableStateOf(false) }
                         Text(
-                            part.text.take(4000),
+                            part.text,
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
                             fontFamily = FontFamily.Monospace,

@@ -271,7 +271,7 @@ class PiWebClient(private val profile: ServerProfile) {
                             part.optJSONObject("arguments")?.toString(2) ?: "",
                             part.optString("name").ifBlank { null },
                         )
-                        "image" -> parts += ChatPart(PartKind.OTHER, "[画像]")
+                        "image" -> parts += ChatPart(PartKind.OTHER, "[图片]")
                         else -> Unit
                     }
                 }

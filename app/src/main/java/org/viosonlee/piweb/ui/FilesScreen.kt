@@ -308,7 +308,7 @@ private fun FileEditor(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var savedNote by remember { mutableStateOf<String?>(null) }
-    val previewOnly = initial.binary || initial.mediaType == "image" || initial.mediaType == "pdf"
+    val previewOnly = initial.binary || initial.mediaType == "image" || initial.mediaType == "pdf" || initial.truncated
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -350,10 +350,10 @@ private fun FileEditor(
         error?.let { Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
         savedNote?.let { Text(it, fontSize = 13.sp) }
         if (initial.truncated) {
-            Text("内容已截断，编辑保存会丢失。", fontSize = 12.sp)
+            Text("内容已截断，为只读模式，禁止编辑保存以防数据丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
         when {
-            previewOnly -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            previewOnly && !initial.truncated -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     when (initial.mediaType) {
                         "image" -> "图片文件（暂不支持预览）"

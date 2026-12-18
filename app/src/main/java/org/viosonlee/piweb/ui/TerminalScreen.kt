@@ -95,7 +95,7 @@ fun TerminalScreen(
         var conn: TerminalConnection? = null
         if (terminalId != null) {
             output = ""
-            status = "接続中…"
+            status = "连接中…"
             val job = scope.launch {
                 runCatching {
                     api.attach(
@@ -115,7 +115,7 @@ fun TerminalScreen(
                         },
                         onError = { message -> scope.launch { error = message } },
                         onClosed = { reason ->
-                            scope.launch { status = "切断: $reason" }
+                            scope.launch { status = "连接断开：$reason" }
                         },
                     )
                 }.onSuccess {
@@ -164,7 +164,7 @@ fun TerminalScreen(
             ) {
                 terminals.forEach { terminal ->
                     val label = terminal.name.ifBlank { terminal.id.take(8) } +
-                        if (terminal.exited) " (終了)" else ""
+                        if (terminal.exited) "（已结束）" else ""
                     if (terminal.id == selectedId) {
                         Button(onClick = { }) { Text(label, fontSize = 12.sp) }
                     } else {
@@ -223,7 +223,7 @@ fun TerminalScreen(
                     Text(label, fontSize = 12.sp)
                 }
             }
-            OutlinedButton(onClick = { attachKey++ }) { Text("再接続", fontSize = 12.sp) }
+            OutlinedButton(onClick = { attachKey++ }) { Text("重新连接", fontSize = 12.sp) }
             selectedId?.let { terminalId ->
                 OutlinedButton(onClick = {
                     scope.launch {
