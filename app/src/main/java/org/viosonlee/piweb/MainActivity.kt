@@ -839,14 +839,14 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 onSubmit = { answers ->
                     scope.launch {
                         runCatching { client.chatSubmitAsk(session, ask.askId, answers) }
-                            .onSuccess { askRequest = null }
+                            .onSuccess { if (askRequest?.askId == ask.askId) askRequest = null }
                             .onFailure { error = it.message }
                     }
                 },
                 onCancel = {
                     scope.launch {
                         runCatching { client.chatCancelAsk(session, ask.askId) }
-                            .onSuccess { askRequest = null }
+                            .onSuccess { if (askRequest?.askId == ask.askId) askRequest = null }
                             .onFailure { error = "取消失败：${it.message}" }
                     }
                 },

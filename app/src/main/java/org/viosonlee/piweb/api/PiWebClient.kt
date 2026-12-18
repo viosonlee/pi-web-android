@@ -194,10 +194,12 @@ class PiWebClient(private val profile: ServerProfile) {
             parseMessage(messagesArray.optJSONObject(i) ?: JSONObject())
         }
         val partial = root.optJSONObject("partial")?.let { parseMessage(it) }
+        // 仅当 ask 位于转录末尾才视为当前待答，历史 ask 不自动恢复。
         var ask: AskRequestInfo? = null
-        for (i in 0 until messagesArray.length()) {
-            val details = messagesArray.optJSONObject(i)?.optJSONObject("details") ?: continue
-            details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { ask = it }
+        if (messagesArray.length() > 0) {
+            val last = messagesArray.optJSONObject(messagesArray.length() - 1)
+            val details = last?.optJSONObject("details")
+            details?.optJSONObject("ask")?.let { ask = parseAskRequest(it) }
         }
         return TranscriptSnapshot(
             messages = messages,
