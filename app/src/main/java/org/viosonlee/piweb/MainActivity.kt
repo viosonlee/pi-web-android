@@ -839,7 +839,8 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 onCancel = {
                     scope.launch {
                         runCatching { client.chatCancelAsk(session, ask.askId) }
-                        askRequest = null
+                            .onSuccess { askRequest = null }
+                            .onFailure { error = "取消失败：${it.message}" }
                     }
                 },
             )

@@ -376,7 +376,7 @@ fun AskCard(
                     OutlinedTextField(
                         value = freeText[question.id] ?: "",
                         onValueChange = { freeText[question.id] = it },
-                        label = { Text("自由入力（任意）") },
+                        label = { Text("自由填写（可选）") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -389,8 +389,10 @@ fun AskCard(
                 Button(
                     onClick = {
                         val answers = request.questions.mapNotNull { question ->
-                            val values = selected[question.id]?.toList() ?: emptyList()
-                            val other = freeText[question.id]?.trim()?.takeIf { it.isNotBlank() }
+                            var values = selected[question.id]?.toList() ?: emptyList()
+                            var other = freeText[question.id]?.trim()?.takeIf { it.isNotBlank() }
+                            // 单选互斥：填了自由文本则不带选项值，避免服务端拒绝。
+                            if (!question.multiple && other != null) values = emptyList()
                             if (values.isEmpty() && other == null) null
                             else AskAnswerInfo(id = question.id, values = values, otherText = other)
                         }
