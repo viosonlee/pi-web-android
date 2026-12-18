@@ -197,7 +197,7 @@ class PiWebClient(private val profile: ServerProfile) {
         var ask: AskRequestInfo? = null
         for (i in 0 until messagesArray.length()) {
             val details = messagesArray.optJSONObject(i)?.optJSONObject("details") ?: continue
-            parseAskRequest(details.optJSONObject("ask") ?: details)?.let { ask = it }
+            details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { ask = it }
         }
         return TranscriptSnapshot(
             messages = messages,

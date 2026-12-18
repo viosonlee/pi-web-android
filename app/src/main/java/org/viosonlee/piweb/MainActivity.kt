@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -622,7 +624,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                         ?: event.optString("streamId").ifBlank { null }
                     messages += PiWebClient.parseMessage(raw).copy(streamId = streamId)
                     raw.optJSONObject("details")?.let { details ->
-                        parseAskRequest(details.optJSONObject("ask") ?: details)?.let { askRequest = it }
+                        details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
                     }
                 }
             }
@@ -630,7 +632,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             "message.end" -> event.optJSONObject("message")?.let { raw ->
                 applyFinalMessage(messages, raw)
                 raw.optJSONObject("details")?.let { details ->
-                    parseAskRequest(details.optJSONObject("ask") ?: details)?.let { askRequest = it }
+                    details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
                 }
             }
             "dialog.opened", "dialog.closed" -> scope.launch {
@@ -676,7 +678,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     messages.indexOfLast { it.streamId == toolCallId }
                 if (index >= 0) messages[index] = finished else messages += finished
                 event.optJSONObject("details")?.let { details ->
-                    parseAskRequest(details.optJSONObject("ask") ?: details)?.let { askRequest = it }
+                    details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
                 }
             }
             "status.update" -> status = PiWebClient.parseStatus(event.optJSONObject("status"))
@@ -743,7 +745,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 messages.clear()
                                 messages += snapshot.messages
                                 snapshot.partial?.let { messages += it }
-                                snapshot.ask?.let { askRequest = it }
+                                askRequest = snapshot.ask
                                 status = snapshot.status
                                 watermark = snapshot.seq
                                 error = null
@@ -855,7 +857,11 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 onDismissRequest = { commandSelect = null },
                 title = { Text(select.title ?: "请选择") },
                 text = {
-                    Column {
+                    Column(
+                        modifier = Modifier.verticalScroll(
+                            androidx.compose.foundation.rememberScrollState(),
+                        ),
+                    ) {
                         select.options.forEach { option ->
                             TextButton(onClick = {
                                 commandSelect = null
