@@ -69,6 +69,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.WebSocket
 import org.json.JSONObject
 import org.viosonlee.piweb.api.AskRequestInfo
+import org.viosonlee.piweb.api.shell
+import org.viosonlee.piweb.api.shellEvent
+import org.viosonlee.piweb.api.isShellInput
 import org.viosonlee.piweb.api.ChatMessage
 import org.viosonlee.piweb.api.ChatPart
 import org.viosonlee.piweb.api.CommandResultInfo
@@ -330,6 +333,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                     current.workspace.id, current.session.cwd, current.session.id))
             }
             ChatScreen(
+                workspace = current.workspace,
                 watch = watch,
                 client = client,
                 session = current.session,
@@ -775,6 +779,7 @@ internal fun ChatScreen(
     session: SessionInfo,
     onBack: () -> Unit,
     watch: CompletionWatch? = null,
+    workspace: Workspace? = null,
     initialDraft: String = "",
     onSwitchSession: (SessionInfo, String?) -> Unit = { _, _ -> },
 ) {
@@ -876,7 +881,11 @@ internal fun ChatScreen(
             }
         }
     }
-    var attachment by remember { mutableStateOf<PendingAttachment?>(null) }
+    var follow by remember { mutableStateOf(false) }
+    var attachments by remember { mutableStateOf(emptyList<PendingAttachment>()) }
+    var saveImages by remember { mutableStateOf(false) }
+    var folder by remember { mutableStateOf(workspace?.attachmentsFolder.orEmpty()) }
+    var readProgress by remember { mutableStateOf("") }
     val attachmentEpoch = remember { UiRequestEpoch() }
     var attachmentReading by remember { mutableStateOf(false) }
     var attachmentJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -888,46 +897,24 @@ internal fun ChatScreen(
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pickAttachment = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri != null && !sending) {
+        androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isNotEmpty() && !sending) {
             cancelAttachmentRead()
             val ticket = attachmentEpoch.advance()
             attachmentReading = true
             attachmentJob = scope.launch {
                 try {
-                    // 読み取りは IO スレッドで上限付きに行う。
-                    val selected = withContext(Dispatchers.IO) {
-                        val resolver = context.contentResolver
-                        val mime = resolver.getType(uri) ?: "application/octet-stream"
-                        val name = queryDisplayName(resolver, uri)
-                            ?: uri.lastPathSegment?.substringAfterLast('/')
-                            ?: "attachment"
-                        val input = resolver.openInputStream(uri)
-                            ?: throw IllegalStateException("无法读取文件")
-                        val bytes = input.use { stream ->
-                            val out = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(64 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val read = stream.read(buffer)
-                                if (read < 0) break
-                                total += read
-                                require(total <= MAX_ATTACHMENT_BYTES) { "附件超过 10MB" }
-                                out.write(buffer, 0, read)
-                            }
-                            out.toByteArray()
+                    require(uris.size + attachments.size <= 16) { "单次最多 16 个附件" }
+                    val selected = attachments.toMutableList()
+                    for ((index, uri) in uris.withIndex()) {
+                        readProgress = "读取附件 ${index + 1} / ${uris.size}"
+                        val remaining = MAX_ATTACHMENT_BYTES - selected.sumOf { it.byteCount }
+                        selected += withContext(Dispatchers.IO) {
+                            readAttachment(context.contentResolver, uri, remaining)
                         }
-                        PendingAttachment(
-                            name = name,
-                            mimeType = mime,
-                            base64 = android.util.Base64.encodeToString(
-                                bytes,
-                                android.util.Base64.NO_WRAP,
-                            ),
-                        )
                     }
-                    if (attachmentEpoch.current(ticket)) attachment = selected
+                    if (attachmentEpoch.current(ticket)) attachments = selected
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -997,6 +984,10 @@ internal fun ChatScreen(
                 status = status.openDialog(parsePendingDialog(it))
             }
             "dialog.closed" -> status = status.closeDialog(event.optString("dialogId"))
+            "shell.start", "shell.chunk", "shell.end" -> {
+                status = status.copy(isBashRunning = event.optString("type") != "shell.end")
+                messages.shellEvent(event)
+            }
             "assistant.delta" -> appendDelta(
                 messages, PartKind.TEXT, event.optString("text"),
                 event.optString("streamId").ifBlank { null },
@@ -1183,9 +1174,9 @@ internal fun ChatScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         MobileHeader(title, listOfNotNull(
-            if (status.isStreaming) "运行中" else null, status.modelLabel, status.thinkingLevel,
+            if (status.isBashRunning) "Shell 运行中" else if (status.isStreaming) "运行中" else null, status.modelLabel, status.thinkingLevel,
         ).joinToString(" · "), onBack) {
-            if (status.isStreaming) {
+            if (!session.archived && (status.isStreaming || status.isBashRunning || status.isCompacting || status.pendingMessageCount > 0)) {
                 TextButton(onClick = {
                     scope.launch {
                         runCatching { client.abort(session) }.onSuccess { watch?.cancel() }.onFailure { error = it.message }
@@ -1364,72 +1355,83 @@ internal fun ChatScreen(
                 },
             )
         }
-        attachment?.let { pending ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "附件：${pending.name}" +
-                        if (pending.isInlineImage) "（图片直发）" else "（保存到工作区后引用）",
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f).padding(start = 16.dp), maxLines = 1,
-                )
-                TextButton(enabled = !sending, onClick = {
-                    cancelAttachmentRead()
-                    attachment = null
-                }) { Text("移除") }
+        if (session.archived) {
+            Text("已归档 · 只读", Modifier.padding(16.dp))
+            return@Column
+        }
+        QueueBar(client, session, status, follow, { follow = it }, { status = it },
+            { draft = if (draft.isBlank()) it else "$it\n$draft" }, { error = it })
+        if (attachmentReading) Text(readProgress)
+        val folderMode = saveImages || attachments.any { !it.isInlineImage }
+        if (attachments.isNotEmpty()) {
+            Column(Modifier.heightIn(max = 160.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                attachments.forEachIndexed { i, pending ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SingleTitle("附件 · ${pending.name}", modifier = Modifier.weight(1f).padding(start = 16.dp))
+                        TextButton(enabled = !sending && !attachmentReading, onClick = {
+                            attachments = attachments.filterIndexed { index, _ -> index != i }
+                        }) { Text("移除") }
+                    }
+                }
+                TextButton(enabled = attachments.all { it.isInlineImage }, onClick = { saveImages = !saveImages }) {
+                    Text(if (folderMode) "保存到工作区后引用" else "内联图片")
+                }
+                if (folderMode) OutlinedTextField(folder, { folder = it }, singleLine = true,
+                    label = { Text("保存目录（留空使用服务器默认）") })
             }
         }
+        if (attachments.isEmpty() && isShellInput(draft)) {
+            Text(if (draft.trimStart().startsWith("!!")) "执行 Shell · 不加入上下文" else "执行 Shell · 加入上下文")
+        }
         MessageComposer(
-            draft, { draft = it }, sending, attachmentReading, attachment != null,
+            draft, { draft = it }, sending, attachmentReading, attachments.isNotEmpty(),
             onAttach = { if (attachmentReading) cancelAttachmentRead() else pickAttachment.launch("*/*") },
             onSend = send@{
                 if (sending || attachmentReading) return@send
                 val text = draft.trim()
-                val sentAttachment = attachment
-                if (text.startsWith("/") && sentAttachment != null) {
-                    // スラッシュコマンドは添付を受け付けない。黙って捨てず明示する。
-                    error = "斜杠命令不能带附件，请先移除附件或改发普通消息"
-                    return@send
+                val sentAttachments = attachments
+                val destination = folder.trim().ifBlank { null }
+                val command = text.startsWith("/") && sentAttachments.isEmpty()
+                val shell = isShellInput(text) && sentAttachments.isEmpty()
+                val behavior = when {
+                    status.isCompacting -> "followUp"
+                    !status.isStreaming -> null
+                    follow -> "followUp"
+                    else -> "steer"
                 }
                 draft = ""
-                attachment = null
+                attachments = emptyList()
                 sending = true
                 scope.launch {
+                    var savedToFolder = false
+                    var retryText = text
                     runCatching {
                         when {
-                            text.startsWith("/") -> {
-                                val result = client.chatRunCommand(session, text)
-                                applyCommandResult(result)
-                            }
-                            sentAttachment == null -> client.prompt(session, text)
-                            sentAttachment.isInlineImage -> client.prompt(
-                                session, text,
-                                attachments = org.json.JSONArray()
-                                    .put(sentAttachment.toJson("image")),
-                            )
+                            command -> applyCommandResult(client.chatRunCommand(session, text))
+                            shell -> client.shell(session, text)
+                            sentAttachments.isEmpty() -> client.prompt(session, text, streamingBehavior = behavior)
                             else -> {
-                                // 一般ファイルは saveAttachments で保存し、
-                                // 戻り値の path を @path で本文に参照する（上流の流儀）。
-                                val saved = client.saveAttachments(
-                                    session,
-                                    org.json.JSONArray()
-                                        .put(sentAttachment.toJson("file")),
-                                )
-                                require(saved.isNotEmpty()) {
-                                    "附件保存失败：服务端未返回路径"
+                                val payload = org.json.JSONArray()
+                                sentAttachments.forEach {
+                                    payload.put(it.toJson(if (it.mimeType in INLINE_IMAGE_MIME_TYPES) "image" else "file"))
                                 }
-                                val references = saved.joinToString(" ") { file ->
-                                    if (file.path.contains(' ')) "@\"${file.path}\""
-                                    else "@${file.path}"
+                                if (!folderMode) client.prompt(session, text, attachments = payload, streamingBehavior = behavior)
+                                else {
+                                    val saved = client.saveAttachments(session, payload, folder = destination)
+                                    require(saved.size == sentAttachments.size && saved.all { it.path.isNotBlank() }) {
+                                        "附件保存失败：请核对服务器返回的文件"
+                                    }
+                                    val refs = saved.joinToString(" ") { file ->
+                                        if (file.path.contains(' ')) "@\"${file.path}\"" else "@${file.path}"
+                                    }
+                                    retryText = if (text.isBlank()) refs else "$text\n\n$refs"
+                                    savedToFolder = true
+                                    client.prompt(session, retryText, streamingBehavior = behavior)
                                 }
-                                client.prompt(
-                                    session,
-                                    if (text.isBlank()) references
-                                    else "$text\n\n$references",
-                                )
                             }
                         }
                     }.onSuccess {
-                        if (!text.startsWith("/")) watch?.start()
+                        if (!command && !shell) watch?.start()
                     }.onFailure {
                         // 明確なサーバー拒否（4xx）と結果不明を区別する。
                         val message = it.message ?: "发送失败"
@@ -1440,8 +1442,8 @@ internal fun ChatScreen(
                         } else {
                             "发送结果不确定：$message。重发前请先确认历史"
                         }
-                        if (draft.isBlank()) draft = text
-                        if (attachment == null) attachment = sentAttachment
+                        if (draft.isBlank()) draft = retryText
+                        if (attachments.isEmpty() && !savedToFolder) attachments = sentAttachments
                     }
                     sending = false
                 }
@@ -1451,15 +1453,36 @@ internal fun ChatScreen(
 }
 
 /** 送信待ちの添付。inline 画像かどうかは上流の対応形式・サイズ上限で判定する。 */
-private data class PendingAttachment(
+internal suspend fun readAttachment(
+    resolver: android.content.ContentResolver, uri: android.net.Uri, remaining: Long,
+): PendingAttachment {
+    val mime = resolver.getType(uri) ?: "application/octet-stream"
+    val name = queryDisplayName(resolver, uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "attachment"
+    val bytes = requireNotNull(resolver.openInputStream(uri)) { "无法读取文件" }.use { stream ->
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val read = stream.read(buffer)
+            if (read < 0) break
+            require(out.size().toLong() + read <= remaining) { "本次附件合计超过 10 MiB" }
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    }
+    return PendingAttachment(name, mime, android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+}
+
+internal data class PendingAttachment(
     val name: String,
     val mimeType: String,
     val base64: String,
 ) {
     /** 上流 SUPPORTED_IMAGE_MIME_TYPES かつ base64 4.5MB 以内なら prompt へ直接載せられる。 */
+    val byteCount: Int get() = base64.length / 4 * 3 - base64.takeLast(2).count { it == '=' }
     val isInlineImage: Boolean
         get() = mimeType in INLINE_IMAGE_MIME_TYPES &&
-            base64.length <= MAX_INLINE_IMAGE_BASE64_BYTES
+            byteCount <= MAX_INLINE_IMAGE_BASE64_BYTES
 
     fun toJson(kind: String): JSONObject = JSONObject()
         .put("kind", kind)

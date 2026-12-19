@@ -233,6 +233,7 @@ class PiWebClient private constructor(
                 label = o.optString("label"),
                 isMain = o.optBoolean("isMain"),
                 removal = parseWorkspaceRemovalOffer(o, machineId, projectId),
+                attachmentsFolder = o.optJSONObject("effectiveConfig")?.optJSONObject("attachments")?.opt("defaultFolder") as? String,
             )
         }
     }
@@ -285,10 +286,15 @@ class PiWebClient private constructor(
         text: String,
         machineId: String = defaultMachineId,
         attachments: org.json.JSONArray? = null,
+        streamingBehavior: String? = null,
     ) {
         val body = JSONObject().put("cwd", session.cwd).put("text", text)
+        if (streamingBehavior != null) {
+            require(streamingBehavior == "steer" || streamingBehavior == "followUp")
+            body.put("streamingBehavior", streamingBehavior)
+        }
         if (attachments != null && attachments.length() > 0) body.put("attachments", attachments)
-        postJson("${machineSessionPath(machineId, session.id)}/prompt", body)
+        rawRequest("POST", "${machineSessionPath(machineId, session.id)}/prompt", body, oneShot = true)
     }
 
     /**
@@ -299,10 +305,11 @@ class PiWebClient private constructor(
         session: SessionInfo,
         attachments: JSONArray,
         machineId: String = defaultMachineId,
+        folder: String? = null,
     ): List<SavedAttachment> {
         val body = JSONObject().put("cwd", session.cwd).put("attachments", attachments)
         val root = JSONObject(
-            postJson("${machineSessionPath(machineId, session.id)}/attachments", body),
+            rawRequest("POST", "${machineSessionPath(machineId, session.id)}/attachments", body.put("folder", folder), oneShot = true),
         )
         val array = root.optJSONArray("attachments") ?: JSONArray()
         return List(array.length()) { i ->
@@ -384,6 +391,19 @@ class PiWebClient private constructor(
                 modelLabel = modelLabel,
                 thinkingLevel = o.optString("thinkingLevel").ifBlank { null },
                 pendingDialogs = parsePendingDialogs(o),
+                isBashRunning = o.optBoolean("isBashRunning"),
+                pendingMessageCount = o.optInt("pendingMessageCount"),
+                queue = o.optJSONArray("queuedMessages")?.let { rows ->
+                    List(rows.length()) { parseQueuedMessage(rows.getJSONObject(it)) }
+                }.orEmpty(),
+                warnings = o.optJSONArray("warnings")?.let { rows ->
+                    (0 until rows.length()).mapNotNull { index ->
+                        val w = rows.optJSONObject(index) ?: return@mapNotNull null
+                        val text = w.opt("message") as? String ?: return@mapNotNull null
+                        SessionWarning(listOfNotNull(text, w.opt("source") as? String, w.opt("path") as? String)
+                            .joinToString("\n"), w.optJSONObject("dismiss")?.opt("id") as? String)
+                    }
+                }.orEmpty(),
             )
         }
 
@@ -393,6 +413,7 @@ class PiWebClient private constructor(
         /** Parses a Pi AgentMessage: {role, content: string | parts[]}. */
         fun parseMessage(o: JSONObject): ChatMessage {
             val role = o.optString("role", "unknown")
+            if (role == "bashExecution") return shellFinish(shellStart(o),o)
             val parts = mutableListOf<ChatPart>()
             val type = if (role == "custom") o.optString("customType").ifBlank { null } else null
             val details = o.optJSONObject("details")

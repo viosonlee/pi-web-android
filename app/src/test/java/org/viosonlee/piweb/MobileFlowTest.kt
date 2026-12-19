@@ -424,4 +424,62 @@ class MobileFlowTest {
             render {}
         }
     }
+
+    @Test fun shellStreamQueueToggleAndRecallFromComposer() {
+        MockWebServer().use { server ->
+            val ws = LinkedBlockingQueue<WebSocket>()
+            val actions = LinkedBlockingQueue<Pair<String, JSONObject>>()
+            val first = """{"isStreaming":true,"queuedMessages":[{"kind":"steer","text":"队列样例"}]}"""
+            val next = first.replace("steer","followUp")
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val op = request.requestUrl!!.pathSegments.last()
+                    if (op == "events") return socket { ws.add(it) }
+                    if (op == "transcript-snapshot") return MockResponse().setBody("""{"page":{"messages":[{"role":"user","content":"准备"}]},"seq":1}""")
+                    if (request.method == "POST") {
+                        check(request.path!!.startsWith("/api/machines/far/sessions/s/"))
+                        val body = JSONObject(request.body.readUtf8())
+                        actions.add(op to body)
+                        return MockResponse().setBody(if (body.optString("action") == "toggle") next else "{}")
+                    }
+                    return MockResponse().setBody(if (op == "commands") "[]" else "{}")
+                }
+            }
+            val gateway = client(server)
+            render { ChatScreen(gateway, session, {}) }
+            waitText("准备")
+            val socket = checkNotNull(ws.poll(3,TimeUnit.SECONDS))
+            ui.onNode(hasSetTextAction()).performTextInput("!!echo fixture")
+            waitText("执行 Shell · 不加入上下文")
+            ui.onNodeWithContentDescription("发送").performClick()
+            val shell = checkNotNull(actions.poll(3,TimeUnit.SECONDS))
+            assertEquals("shell",shell.first)
+            assertEquals("!!echo fixture",shell.second.getString("text"))
+            socket.send("""{"seq":2,"type":"shell.start","command":"echo fixture","excludeFromContext":true}""")
+            socket.send("""{"seq":3,"type":"shell.chunk","chunk":"输出样例"}""")
+            socket.send("""{"seq":4,"type":"shell.end","exitCode":0}""")
+            waitText("退出码 0")
+            ui.onNodeWithText("输出样例").assertExists()
+            socket.send("""{"type":"status.update","seq":5,"status":$first}""")
+            waitText("队列 (1)")
+            ui.onNodeWithText("发送方式 · 插话").performClick()
+            ui.onNode(hasSetTextAction()).performTextInput("下一条")
+            ui.onNodeWithContentDescription("发送").performClick()
+            val prompt = checkNotNull(actions.poll(3,TimeUnit.SECONDS))
+            assertEquals("prompt",prompt.first)
+            assertEquals("followUp",prompt.second.getString("streamingBehavior"))
+            ui.onNodeWithText("队列 (1)").performClick()
+            ui.onNodeWithText("切换").performClick()
+            waitText("排队")
+            val toggle = checkNotNull(actions.poll(3,TimeUnit.SECONDS)).second
+            assertEquals("steer", toggle.getJSONArray("expectedQueue").getJSONObject(0).getString("kind"))
+            ui.onNodeWithText("取回").performClick()
+            ui.onNodeWithText("确认").performClick()
+            val recall = checkNotNull(actions.poll(3,TimeUnit.SECONDS)).second
+            assertEquals("edit", recall.getString("action"))
+            assertEquals("followUp", recall.getJSONArray("expectedQueue").getJSONObject(0).getString("kind"))
+            ui.waitUntil(5000) { ui.onAllNodes(hasSetTextAction() and hasText("队列样例")).fetchSemanticsNodes().isNotEmpty() }
+            render {}
+        }
+    }
 }

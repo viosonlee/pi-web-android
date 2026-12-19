@@ -39,6 +39,11 @@ import java.util.concurrent.atomic.AtomicReference
 class ProjectSettingsUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.After fun closeUi() {
+        ui.runOnUiThread { ui.activity.setContent {} }
+        ui.waitForIdle()
+    }
+
     @Test fun projectCardClearsOverrideAndNewWorktreeUsesResolvedInheritedDirectory() {
         MockWebServer().use { server ->
             val inherited = AtomicBoolean(false)

@@ -16,6 +16,7 @@ data class Workspace(
     val label: String,
     val isMain: Boolean,
     val removal: WorkspaceRemovalOffer? = null,
+    val attachmentsFolder: String? = null,
 )
 
 data class SessionInfo(
@@ -57,6 +58,10 @@ data class SessionStatus(
     val modelLabel: String?,
     val thinkingLevel: String?,
     val pendingDialogs: List<PendingDialogInfo> = emptyList(),
+    val isBashRunning: Boolean = false,
+    val pendingMessageCount: Int = 0,
+    val queue: List<QueuedMessageInfo> = emptyList(),
+    val warnings: List<SessionWarning> = emptyList(),
 ) {
     internal fun openDialog(dialog: PendingDialogInfo): SessionStatus {
         if (dialog.dialogId.isBlank() || pendingDialogs.any { it.dialogId == dialog.dialogId }) return this
