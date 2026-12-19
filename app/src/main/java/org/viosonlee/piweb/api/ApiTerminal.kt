@@ -104,7 +104,7 @@ class TerminalApi(
         onReady: () -> Unit = {},
     ): TerminalConnection {
         val revision = revision()
-        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady)
+        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady, TerminalGeometry(cols, rows))
         val socket = client.newWebSocket(
             path = "${basePath()}/channels/terminal.attach",
             onMessage = { text -> connection.handleMessage(text) },
@@ -145,11 +145,14 @@ class TerminalConnection internal constructor(
     private val onError: (String) -> Unit,
     private val onClosed: (String) -> Unit,
     private val onReady: () -> Unit = {},
+    initialGeometry: TerminalGeometry? = null,
 ) {
     private var socket: WebSocket? = null
     private var ready = false
     private var closed = false
     private val pending = mutableListOf<String>()
+    private var pendingResize: TerminalGeometry? = null
+    private var sentGeometry = initialGeometry
     private val lock = Any()
 
     internal fun bind(socket: WebSocket) {
@@ -182,14 +185,30 @@ class TerminalConnection internal constructor(
 
     fun sendResize(cols: Int, rows: Int) {
         if (cols <= 0 || rows <= 0) return
-        sendData(JSONObject().put("type", "resize").put("cols", cols).put("rows", rows))
+        synchronized(lock) {
+            if (closed) return
+            val geometry = TerminalGeometry(cols, rows)
+            if (ready) sendResizeIfChanged(geometry)
+            else pendingResize = geometry
+        }
     }
+
+    // 呼び出し側は lock を保持する。
+    private fun sendResizeIfChanged(geometry: TerminalGeometry) {
+        if (geometry == sentGeometry) return
+        val data = JSONObject().put("type", "resize").put("cols", geometry.cols).put("rows", geometry.rows)
+        if (socket?.send(dataFrame(data)) == true) sentGeometry = geometry
+    }
+
+    private fun dataFrame(data: JSONObject) =
+        JSONObject().put("version", 1).put("kind", "data").put("data", data).toString()
 
     fun close() {
         val previousSocket = synchronized(lock) {
             closed = true
             ready = false
             pending.clear()
+            pendingResize = null
             socket.also { socket = null }
         }
         previousSocket?.close(1000, "client close")
@@ -197,7 +216,7 @@ class TerminalConnection internal constructor(
 
     private fun sendData(data: JSONObject): Boolean = synchronized(lock) {
         if (closed) return@synchronized false
-        val frame = JSONObject().put("version", 1).put("kind", "data").put("data", data).toString()
+        val frame = dataFrame(data)
         if (!ready) {
             pending += frame
             return@synchronized true
@@ -213,6 +232,8 @@ class TerminalConnection internal constructor(
                 "ready" -> {
                     if (ready) return
                     ready = true
+                    pendingResize?.let(::sendResizeIfChanged)
+                    pendingResize = null
                     pending.forEach { socket?.send(it) }
                     pending.clear()
                     onReady()
@@ -245,6 +266,7 @@ class TerminalConnection internal constructor(
             closed = true
             ready = false
             pending.clear()
+            pendingResize = null
             socket = null
             onClosed(reason)
         }

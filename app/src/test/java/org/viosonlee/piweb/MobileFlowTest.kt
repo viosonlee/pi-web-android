@@ -157,7 +157,10 @@ class MobileFlowTest {
             val gateway = client(server)
             render { SessionsScreen(gateway, project, workspace, {}, {}, {}, {}, {}) }
             waitText("旧名称")
-            ui.onNodeWithContentDescription("会话操作").performClick()
+            val enabledMenu = hasContentDescription("会话操作") and hasClickAction() and isEnabled()
+            ui.waitUntil(5000) { ui.onAllNodes(enabledMenu).fetchSemanticsNodes().size == 1 }
+            ui.onNode(enabledMenu).performClick()
+            waitText("重命名")
             ui.onNodeWithText("重命名").performClick()
             ui.onNode(hasSetTextAction()).performTextReplacement(" 新名称 ")
             ui.onNodeWithText("保存").performClick()

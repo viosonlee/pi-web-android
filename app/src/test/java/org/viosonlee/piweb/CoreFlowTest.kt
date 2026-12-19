@@ -65,7 +65,7 @@ class CoreFlowTest {
                 val input = "\u001b".repeat(16000) + "中文🌲".repeat(500)
                 assertTrue(connection.sendInput(input))
                 assertEquals("rev", frames.poll(4, TimeUnit.SECONDS)?.getString("revision"))
-                assertEquals("/pi/pi-web-plugins/manifest.json", server.takeRequest().path)
+                assertEquals("/pi/api/machines/far/pi-web-plugins/manifest.json", server.takeRequest().path)
                 val request = server.takeRequest()
                 assertEquals("/pi/api/machines/far/paired-plugin-backends/pi-web.terminal/projects/p/workspaces/w/channels/terminal.attach", request.path)
                 assertEquals("pi_auth=$token", request.getHeader("Cookie"))

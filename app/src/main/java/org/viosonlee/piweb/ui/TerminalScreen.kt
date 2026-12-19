@@ -38,6 +38,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +51,7 @@ import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.TerminalApi
 import org.viosonlee.piweb.api.TerminalConnection
 import org.viosonlee.piweb.api.TerminalInfo
+import org.viosonlee.piweb.api.TerminalGeometry
 
 private const val MAX_OUTPUT_CHARS = 200_000
 
@@ -76,8 +80,7 @@ fun TerminalScreen(
     var connection by remember { mutableStateOf<TerminalConnection?>(null) }
     var connectionReady by remember { mutableStateOf(false) }
     var attachKey by remember { mutableStateOf(0) }
-    var cols by remember { mutableStateOf(100) }
-    val rows = 40
+    var geometry by remember(api) { mutableStateOf(TerminalGeometry.Unmeasured) }
     val scrollState = rememberScrollState()
 
     val attachEpoch = remember(api) { UiRequestEpoch() }
@@ -158,10 +161,11 @@ fun TerminalScreen(
 
             val job = scope.launch {
                 try {
+                    val initialGeometry = geometry
                     val attached = api.attach(
                         terminalId = terminalId,
-                        cols = cols,
-                        rows = rows,
+                        cols = initialGeometry.cols,
+                        rows = initialGeometry.rows,
                         onOutput = { chunk ->
                             scope.launch {
                                 if (isCurrent() && !ended) output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
@@ -193,6 +197,8 @@ fun TerminalScreen(
                     if (isCurrent() && !ended) {
                         conn = attached
                         connection = attached
+                        // manifest の取得中に変わったサイズも、新しい接続に引き継ぐ。
+                        attached.sendResize(geometry.cols, geometry.rows)
                     } else {
                         attached.close()
                     }
@@ -224,7 +230,8 @@ fun TerminalScreen(
         listEpoch.advance()
         scope.launch {
             try {
-                val created = api.create(cols, rows)
+                val size = geometry
+                val created = api.create(size.cols, size.rows)
                 listEpoch.advance()
                 terminals.removeAll { it.id == created.id }
                 terminals.add(created)
@@ -310,20 +317,32 @@ fun TerminalScreen(
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
 
+        val density = LocalDensity.current
+        val cellMeasurer = rememberTextMeasurer()
+        val terminalPadding = 4.dp
+        val terminalTextStyle = remember {
+            TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        val columnPx = remember(cellMeasurer, density, terminalTextStyle) {
+            // 複数文字を測り、ピクセル丸めの影響を抑える。
+            cellMeasurer.measure("0000000000", terminalTextStyle, softWrap = false, maxLines = 1).size.width / 10f
+        }
+        val linePx = with(density) { 16.sp.toPx() }
+        val paddingPx = with(density) { terminalPadding.roundToPx() }
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            // 等幅 12sp の概算文字幅から cols を求め、変化したら resize を送る。
-            val estimatedCols = (maxWidth.value / 7.2f).toInt().coerceIn(40, 240)
-            LaunchedEffect(estimatedCols) {
-                if (estimatedCols != cols) {
-                    cols = estimatedCols
-                    connection?.sendResize(estimatedCols, rows)
+            val measured = if (constraints.hasBoundedWidth && constraints.hasBoundedHeight)
+                TerminalGeometry.measure(constraints.maxWidth, constraints.maxHeight, paddingPx, columnPx, linePx)
+            else null
+            LaunchedEffect(measured) {
+                if (measured != null) {
+                    geometry = measured
+                    connection?.sendResize(measured.cols, measured.rows)
                 }
             }
             Text(
                 text = if (output.isBlank()) androidx.compose.ui.text.AnnotatedString("（暂无输出）") else ansiAnnotated(output),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(4.dp),
+                style = terminalTextStyle,
+                modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(terminalPadding),
             )
         }
 
