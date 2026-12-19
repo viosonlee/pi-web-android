@@ -1038,7 +1038,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                 } else {
                     client.startOAuthLogin(provider.id)
                 }
-            }.onSuccess { flow = it }
+            }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
                 .onFailure { error = it.message }
         }
     }
@@ -1100,6 +1100,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                         modifier = Modifier.padding(top = 8.dp),
                                         onClick = {
                                             val requestId = currentFlow.promptRequestId
+                                            val submittedFlowId = currentFlow.flowId
                                             val value = promptText
                                             promptText = ""
                                             scope.launch {
@@ -1109,8 +1110,8 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                         requestId,
                                                         value,
                                                     )
-                                                }.onSuccess { flow = it }
-                                                    .onFailure { error = it.message; if (promptText.isEmpty()) promptText = value }
+                                                }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
+                                                    .onFailure { if (flow?.flowId == submittedFlowId) { error = it.message; if (promptText.isEmpty()) promptText = value } }
                                             }
                                         },
                                     ) { Text("发送") }
@@ -1129,7 +1130,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                             requestId,
                                                             value,
                                                         )
-                                                    }.onSuccess { flow = it }
+                                                    }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
                                                         .onFailure { error = it.message }
                                                 }
                                             },
@@ -1145,7 +1146,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                             scope.launch {
                                                 runCatching {
                                                     client.cancelOAuthFlow(currentFlow.flowId)
-                                                }.onSuccess { flow = it }
+                                                }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
                                                     .onFailure { error = it.message }
                                             }
                                         }) { Text("取消") }
