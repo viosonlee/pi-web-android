@@ -91,8 +91,9 @@ import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 private fun normalizeCookie(input: String): String {
     // 貼り付け時の改行・空白混入に耐えるよう、空白を除去してから令牌を探す
     val compact = input.replace(Regex("\\s+"), "")
-    val token = Regex("[0-9a-fA-F]{64}").findAll(compact).lastOrNull()?.value
-    return if (token != null) "pi_auth=$token" else compact
+    val named = Regex("pi_auth=([0-9a-fA-F]{64})").find(compact)?.groupValues?.get(1)
+    val token = named ?: Regex("[0-9a-fA-F]{64}").findAll(compact).lastOrNull()?.value
+    return if (token != null) "pi_auth=$token" else 
 }
 
 /** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
