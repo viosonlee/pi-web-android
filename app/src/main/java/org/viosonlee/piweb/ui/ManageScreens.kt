@@ -999,6 +999,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
     var flow by remember { mutableStateOf<OAuthFlowInfo?>(null) }
     var promptText by remember { mutableStateOf("") }
     var logoutTarget by remember { mutableStateOf<AuthProviderInfo?>(null) }
+    var loginGeneration by remember { mutableStateOf(0) }
 
     LaunchedEffect(client, reload) {
         loading = true
@@ -1031,6 +1032,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
     }
 
     fun startLogin(provider: AuthProviderInfo) {
+        val gen = ++loginGeneration
         scope.launch {
             runCatching {
                 if (provider.authType == "api_key" || provider.loginFlow == "interactive") {
@@ -1038,8 +1040,8 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                 } else {
                     client.startOAuthLogin(provider.id)
                 }
-            }.onSuccess { flow = it }
-                .onFailure { error = it.message }
+            }.onSuccess { if (gen == loginGeneration) flow = it }
+                .onFailure { if (gen == loginGeneration) error = it.message }
         }
     }
 
