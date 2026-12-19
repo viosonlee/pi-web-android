@@ -26,6 +26,15 @@ class PiWebClient(private val profile: ServerProfile) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        // 跨主机重定向不得携带认证 Cookie：逐跳校验 origin。
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val baseHost = runCatching { java.net.URI(profile.baseUrl).host }.getOrNull()
+            val cleaned = if (baseHost != null && request.url.host != baseHost) {
+                request.newBuilder().removeHeader("Cookie").build()
+            } else request
+            chain.proceed(cleaned)
+        }
         .build()
 
     private val base: String = profile.baseUrl.trimEnd('/')
