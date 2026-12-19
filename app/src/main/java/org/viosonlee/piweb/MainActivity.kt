@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import org.json.JSONObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.viosonlee.piweb.api.ChatMessage
 import org.viosonlee.piweb.api.ChatPart
 import org.viosonlee.piweb.api.PartKind
@@ -103,6 +104,11 @@ private fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
     if (origin != null) return origin
     val match = Regex("https?://[^/?#]+").find(authInput.replace(Regex("\\s+"), ""))
     return match?.value ?: compact.trimEnd('/')
+}
+
+private fun isValidBaseUrl(url: String): Boolean {
+    val parsed = okhttp3.HttpUrl.Companion.run { url.toHttpUrlOrNull() } ?: return false
+    return (parsed.scheme == "http" || parsed.scheme == "https") && parsed.host.isNotBlank()
 }
 
 private sealed interface Screen {
@@ -404,7 +410,7 @@ private fun SettingsScreen(
                     ),
                 )
             },
-            enabled = normalizeCookie(cookie).isNotBlank() || normalizeCookie(baseUrl).isNotBlank(),
+            enabled = isValidBaseUrl(normalizeBaseUrl(baseUrl, cookie)) && (normalizeCookie(cookie).isNotBlank() || normalizeCookie(baseUrl).isNotBlank()),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("保存并连接") }
     }
