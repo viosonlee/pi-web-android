@@ -206,8 +206,10 @@ fun FilesScreen(
         return
     }
 
-    val upload = key(client, project.id, workspace.id) {
-        workspaceUploadControl(client, project.id, workspace.id) { reloadKey++ }
+    val upload = key(client, project.id, workspace.id, workspace.path) {
+        workspaceUploadControl(client, project.id, workspace.id) { directory ->
+            if (currentPath == directory) reloadKey++
+        }
     }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(project.name, "/$currentPath", ::back) {

@@ -167,7 +167,7 @@ internal suspend fun PiWebClient.uploadWorkspaceFile(
 ): String {
     val path = uploadDestination(directory, fileName)
     val body = WorkspaceUploadBody(size, open, onProgress)
-    val call = newAuthenticatedCall(binaryUploadRoute(defaultMachineId, projectId, workspaceId, path), "PUT", body)
+    val call = newWorkspaceUploadCall(binaryUploadRoute(defaultMachineId, projectId, workspaceId, path), body)
     return suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation {
             call.cancel()
@@ -175,7 +175,7 @@ internal suspend fun PiWebClient.uploadWorkspaceFile(
         }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                continuation.resumeWith(Result.failure(e))
+                continuation.resumeWith(Result.failure(WorkspaceUploadUnconfirmed(e)))
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -185,20 +185,24 @@ internal suspend fun PiWebClient.uploadWorkspaceFile(
                             val detail = runCatching {
                                 JSONObject(it.peekBody(4096).string()).optString("error")
                             }.getOrDefault("")
-                            throw PiWebException(
-                                when {
-                                    it.code == 400 && detail.contains("File already exists", ignoreCase = true) ->
-                                        "同名文件已存在，未覆盖。请更换文件名。"
-                                    it.code == 413 -> "文件超过服务器允许的上传大小"
-                                    it.code == 401 || it.code == 403 -> "没有上传权限，请确认服务器认证"
-                                    else -> "上传失败（HTTP ${it.code}）" + if (detail.isBlank()) "" else "：$detail"
-                                },
-                            )
+                            throw when {
+                                it.code in setOf(400, 409) && detail.contains("File already exists", ignoreCase = true) ->
+                                    PiWebException("同名文件已存在，未覆盖。请更换文件名。")
+                                it.code == 413 -> PiWebException("文件超过服务器允许的上传大小")
+                                it.code == 401 || it.code == 403 -> PiWebException("没有上传权限，请确认服务器认证")
+                                // The upstream handler can return a generic error after writing bytes.
+                                else -> WorkspaceUploadUnconfirmed()
+                            }
                         }
-                        val reply = JSONObject(it.body?.string().orEmpty())
-                        val savedPath = reply.getString("path")
-                        check(reply.getBoolean("created")) { "服务器未确认新文件，刷新目录确认结果" }
-                        savedPath
+                        val reply = try {
+                            val bytes = it.peekBody(65_537).bytes()
+                            if (bytes.size > 65_536) throw IOException("上传回执超出大小上限")
+                            JSONObject(bytes.decodeToString())
+                        } catch (e: Exception) {
+                            throw WorkspaceUploadUnconfirmed(e)
+                        }
+                        if (reply.opt("path") != path || reply.opt("created") != true) throw WorkspaceUploadUnconfirmed()
+                        path
                     }
                 }
                 continuation.resumeWith(result)

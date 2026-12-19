@@ -40,26 +40,38 @@ class TranscriptPaginationUiTest {
         MockWebServer().use { server ->
             val cursors = LinkedBlockingQueue<String>()
             val sockets = LinkedBlockingQueue<WebSocket>()
+            val startup = ChatStartupTestTrace()
             server.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.pathSegments.last()) {
-                    "events" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-                        override fun onOpen(webSocket: WebSocket, response: Response) { sockets.add(webSocket) }
-                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
-                    })
-                    "transcript-snapshot" -> MockResponse().setBody(JSONObject().put("page", page(10, 30)).put("seq", 90).toString())
-                    "messages" -> {
-                        cursors.add(request.requestUrl!!.queryParameter("before")!!)
-                        MockResponse().setBody(page(0, 10).toString())
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    startup.request(request)
+                    return when (request.requestUrl!!.pathSegments.last()) {
+                        "events" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                startup.mark("fixture WebSocket opened")
+                                sockets.add(webSocket)
+                            }
+                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+                        })
+                        "transcript-snapshot" -> {
+                            startup.mark("fixture supplied transcript snapshot")
+                            MockResponse().setBody(JSONObject().put("page", page(10, 30)).put("seq", 90).toString())
+                        }
+                        "messages" -> {
+                            cursors.add(request.requestUrl!!.queryParameter("before")!!)
+                            MockResponse().setBody(page(0, 10).toString())
+                        }
+                        "notifications" -> MockResponse().setBody("""{"daemonInstanceId":"d","summary":{"sessionId":"s","cwd":"/work","inboxRevision":0},"dismissThrough":{"order":0,"overflowWatermark":0},"notifications":[]}""")
+                        "commands" -> MockResponse().setBody("[]")
+                        else -> MockResponse().setBody("{}")
                     }
-                    "notifications" -> MockResponse().setBody("""{"daemonInstanceId":"d","summary":{"sessionId":"s","cwd":"/work","inboxRevision":0},"dismissThrough":{"order":0,"overflowWatermark":0},"notifications":[]}""")
-                    "commands" -> MockResponse().setBody("[]")
-                    else -> MockResponse().setBody("{}")
                 }
             }
             val client = PiWebClient(ServerProfile("test", server.url("/").toString(), "pi_auth=test"))
             val session = SessionInfo("s", "/work", "测试", "", "", 30, "", false)
             ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface { ChatScreen(client, session, {}) } } } }
-            ui.waitUntil(5000) { ui.onAllNodesWithText("会話-29").fetchSemanticsNodes().isNotEmpty() }
+            startup.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) {
+                ui.waitUntil(5000) { ui.onAllNodesWithText("会話-29").fetchSemanticsNodes().isNotEmpty() }
+            }
             ui.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
             val first = ui.onNodeWithText("会話-10")
             first.assertIsDisplayed()

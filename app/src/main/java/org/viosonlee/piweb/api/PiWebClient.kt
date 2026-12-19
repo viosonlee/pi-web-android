@@ -60,6 +60,10 @@ class PiWebClient private constructor(
             .newCall(requestBuilder(path).method(method, body).build())
             .also { it.timeout().timeout(15, java.util.concurrent.TimeUnit.SECONDS) }
 
+    internal fun newWorkspaceUploadCall(path: String, body: RequestBody): Call =
+        http.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+            .newCall(requestBuilder(path).put(body).build())
+
     internal fun newWorkspaceDownloadCall(path: String): Call =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
             .newCall(requestBuilder(path).get().header("Accept-Encoding", "identity").build())

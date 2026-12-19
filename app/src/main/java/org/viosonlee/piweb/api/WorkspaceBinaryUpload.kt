@@ -12,6 +12,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
 import okio.BufferedSink
 
+internal class WorkspaceUploadUnconfirmed(cause: Throwable? = null) : IOException("未确认保存，请刷新原目录核对", cause)
+
 internal data class WorkspaceUploadProgress(val sentBytes: Long, val totalBytes: Long?) {
     val fraction: Float?
         get() = totalBytes?.takeIf { it > 0 }?.let { (sentBytes.toDouble() / it).toFloat().coerceIn(0f, 1f) }
@@ -25,7 +27,10 @@ internal fun uploadDestination(directory: String, fileName: String): String {
     require(directory.isEmpty() || directory.split('/').all { part ->
         part.isNotEmpty() && part != "." && part != ".." && part.none { it == '\\' || it.isISOControl() }
     }) { "上传目录无效" }
-    return if (directory.isEmpty()) name else "$directory/$name"
+    val path = if (directory.isEmpty()) name else "$directory/$name"
+    val first = path.substringBefore('/')
+    require(first != "~" && !Regex("^[A-Za-z]:").containsMatchIn(first) && path.length <= 4096) { "上传目标必须在当前工作区内" }
+    return path
 }
 
 internal fun binaryUploadRoute(machineId: String, projectId: String, workspaceId: String, path: String): String =
@@ -49,7 +54,11 @@ internal class WorkspaceUploadBody(
     override fun writeTo(sink: BufferedSink) {
         check(started.compareAndSet(false, true)) { "Upload body cannot be replayed" }
         checkNotCancelled()
-        val input = open()
+        val input = try {
+            open()
+        } catch (e: Exception) {
+            throw IOException("无法打开所选文件", e)
+        }
         active.set(input)
         try {
             checkNotCancelled()

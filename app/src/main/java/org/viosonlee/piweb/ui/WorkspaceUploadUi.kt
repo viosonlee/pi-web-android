@@ -8,6 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
@@ -31,23 +34,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.viosonlee.piweb.api.PiWebClient
-import org.viosonlee.piweb.api.WorkspaceUploadProgress
-import org.viosonlee.piweb.api.uploadDestination
-import org.viosonlee.piweb.api.uploadWorkspaceFile
+import org.viosonlee.piweb.api.*
 
-private data class PickedUpload(
-    val uri: Uri,
-    val directory: String,
-    val suggestedName: String,
-    val size: Long?,
-)
+private data class PickedUpload(val uri: Uri, val suggestedName: String, val size: Long?)
+private data class UploadReview(val directory: String, val files: List<PickedUpload>)
 
-private fun describePick(resolver: ContentResolver, uri: Uri, directory: String): PickedUpload {
-    require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "请选择设备文件" }
+internal fun workspaceUploadSelection(uris: List<Uri>): List<Uri> =
+    uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
+
+private fun describePick(resolver: ContentResolver, uri: Uri): PickedUpload {
     val metadata = runCatching {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
             ?.use { cursor ->
@@ -61,148 +61,163 @@ private fun describePick(resolver: ContentResolver, uri: Uri, directory: String)
                 name to size
             }
     }.getOrNull()
-    return PickedUpload(uri, directory, metadata?.first.orEmpty(), metadata?.second)
+    return PickedUpload(uri, metadata?.first.orEmpty(), metadata?.second)
 }
 
-private data class UploadAttempt(
-    val fileName: String,
-    val progress: MutableStateFlow<WorkspaceUploadProgress>,
-)
+internal data class WorkspaceUploadControl(val enabled: Boolean, val notice: String?, val choose: (String) -> Unit)
 
-internal data class WorkspaceUploadControl(
-    val enabled: Boolean,
-    val notice: String?,
-    val choose: (String) -> Unit,
-)
-
-/** 選ばれた content URI の一時権限だけ使い、保持・共有しない。 */
+/** Upload streams use only the transient read permission granted by the system picker. */
 @Composable
 internal fun workspaceUploadControl(
     client: PiWebClient,
     projectId: String,
     workspaceId: String,
-    onRefresh: () -> Unit,
+    onRefresh: (String) -> Unit,
 ): WorkspaceUploadControl {
     val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
     val refresh by rememberUpdatedState(onRefresh)
-    var pickerDirectory by remember(client, projectId, workspaceId) { mutableStateOf<String?>(null) }
-    var readingMetadata by remember(client, projectId, workspaceId) { mutableStateOf(false) }
-    var picked by remember(client, projectId, workspaceId) { mutableStateOf<PickedUpload?>(null) }
-    var active by remember(client, projectId, workspaceId) { mutableStateOf<UploadAttempt?>(null) }
-    var transferJob by remember(client, projectId, workspaceId) { mutableStateOf<Job?>(null) }
-    var notice by remember(client, projectId, workspaceId) { mutableStateOf<String?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    var pickerDirectory by remember { mutableStateOf<String?>(null) }
+    var readingMetadata by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<UploadReview?>(null) }
+    var active by remember { mutableStateOf<WorkspaceUploadBatch?>(null) }
+    var running by remember { mutableStateOf(false) }
+    var cancelling by remember { mutableStateOf(false) }
+    var transferJob by remember { mutableStateOf<Job?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val directory = pickerDirectory
         pickerDirectory = null
-        if (uri != null && directory != null) {
-            readingMetadata = true
-            scope.launch {
-                try {
-                    picked = withContext(Dispatchers.IO) { describePick(resolver, uri, directory) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    notice = e.message ?: "无法读取所选文件"
-                } finally {
-                    readingMetadata = false
+        val files = workspaceUploadSelection(uris)
+        if (directory != null && uris.isNotEmpty()) {
+            if (files.isEmpty()) notice = "请选择设备文件"
+            else {
+                readingMetadata = true
+                scope.launch {
+                    try {
+                        review = withContext(Dispatchers.IO) {
+                            UploadReview(directory, files.map { uri ->
+                                currentCoroutineContext().ensureActive()
+                                describePick(resolver, uri)
+                            })
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        notice = "无法读取所选文件"
+                    } finally {
+                        readingMetadata = false
+                    }
                 }
             }
         }
     }
 
-    picked?.let { selected ->
-        var name by remember(selected) { mutableStateOf(selected.suggestedName) }
-        val destinationError = runCatching { uploadDestination(selected.directory, name) }.exceptionOrNull()
+    review?.let { selected ->
+        var names by remember(selected) { mutableStateOf(selected.files.map(PickedUpload::suggestedName)) }
+        val destinationError = runCatching { uploadBatchDestinations(selected.directory, names) }.exceptionOrNull()
         AlertDialog(
-            onDismissRequest = { picked = null },
-            title = { Text("上传文件") },
+            onDismissRequest = { review = null },
+            title = { Text("确认上传 ${selected.files.size} 个文件") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("目标目录：/${selected.directory}（不覆盖同名文件）")
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("文件名") },
-                        singleLine = true,
-                        isError = destinationError != null && name.isNotBlank(),
-                    )
+                    LazyColumn(Modifier.height(216.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        itemsIndexed(selected.files) { i, file ->
+                            OutlinedTextField(
+                                value = names[i],
+                                onValueChange = { name -> names = names.toMutableList().also { it[i] = name } },
+                                label = { Text("文件 ${i + 1} 名称") },
+                                supportingText = { if (file.size != null) Text("${file.size} 字节") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                     destinationError?.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = destinationError == null,
-                    onClick = {
-                        if (active == null) {
-                            val fileName = name.trim()
-                            val attempt = UploadAttempt(
-                                fileName, MutableStateFlow(WorkspaceUploadProgress(0, selected.size)),
-                            )
-                            picked = null
-                            notice = null
-                            active = attempt
-                            val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                try {
-                                    val saved = client.uploadWorkspaceFile(
-                                        projectId = projectId,
-                                        workspaceId = workspaceId,
-                                        directory = selected.directory,
-                                        fileName = fileName,
-                                        size = selected.size,
-                                        open = { resolver.openInputStream(selected.uri) ?: error("无法打开所选文件") },
-                                        onProgress = { attempt.progress.value = it },
-                                    )
-                                    notice = "已上传：$saved"
-                                } catch (e: CancellationException) {
-                                    notice = "已取消上传请求。如果服务器已保存，文件仍会出现在列表中。"
-                                    throw e
-                                } catch (e: Exception) {
-                                    notice = e.message ?: "上传失败"
-                                } finally {
-                                    active = null
-                                    transferJob = null
-                                    refresh()
+                Button(enabled = destinationError == null, onClick = {
+                    if (active == null) {
+                        val batch = WorkspaceUploadBatch(client, projectId, workspaceId, selected.directory,
+                            selected.files.mapIndexed { i, file ->
+                                WorkspaceUploadSource(names[i].trim(), file.size) {
+                                    resolver.openInputStream(file.uri) ?: throw java.io.IOException("无法打开所选文件")
                                 }
+                            })
+                        review = null
+                        notice = null
+                        active = batch
+                        running = true
+                        cancelling = false
+                        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            try {
+                                batch.run()
+                            } finally {
+                                running = false
+                                transferJob = null
+                                if (scope.isActive) refresh(selected.directory)
                             }
-                            transferJob = job.takeIf { it.isActive }
                         }
-                    },
-                ) { Text("上传") }
+                        transferJob = job.takeIf { it.isActive }
+                    }
+                }) { Text("上传") }
             },
-            dismissButton = { TextButton(onClick = { picked = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { review = null }) { Text("取消") } },
         )
     }
-    active?.let { attempt ->
-        val progress by attempt.progress.collectAsState()
+    active?.let { batch ->
+        val rows by batch.rows.collectAsState()
+        fun closeResults() {
+            notice = "已保存 ${rows.count { it.state == WorkspaceUploadState.SAVED }} / ${rows.size} 个文件"
+            active = null
+        }
         AlertDialog(
-            onDismissRequest = {},
-            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-            title = { Text("正在上传") },
+            onDismissRequest = { if (!running) closeResults() },
+            properties = DialogProperties(dismissOnBackPress = !running, dismissOnClickOutside = !running),
+            title = { Text(if (running) "正在上传" else "上传结果") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(attempt.fileName)
-                    val fraction = progress.fraction
-                    if (fraction == null) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                LazyColumn(Modifier.height(216.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    itemsIndexed(rows) { _, row ->
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(row.name)
+                            val progress = row.progress
+                            Text(when (row.state) {
+                                WorkspaceUploadState.QUEUED -> "等待上传"
+                                WorkspaceUploadState.SENDING -> {
+                                    val total = progress.totalBytes
+                                    when {
+                                        total != null && progress.sentBytes >= total -> "等待服务器确认…"
+                                        total != null -> "${progress.sentBytes} / $total 字节"
+                                        else -> "已发送 ${progress.sentBytes} 字节"
+                                    }
+                                }
+                                WorkspaceUploadState.SAVED -> "已保存"
+                                WorkspaceUploadState.REJECTED -> "未保存：${row.detail.orEmpty()}"
+                                WorkspaceUploadState.UNCONFIRMED -> "未确认保存：${row.detail.orEmpty()}"
+                                WorkspaceUploadState.NOT_STARTED -> "未开始"
+                            })
+                            if (row.state == WorkspaceUploadState.SENDING) {
+                                val fraction = progress.fraction
+                                if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
                     }
-                    val total = progress.totalBytes
-                    Text(
-                        when {
-                            total != null && progress.sentBytes >= total -> "等待服务器确认…"
-                            total != null -> "${progress.sentBytes} / $total 字节"
-                            else -> "已发送 ${progress.sentBytes} 字节"
-                        },
-                    )
                 }
             },
-            confirmButton = { TextButton(onClick = { transferJob?.cancel() }) { Text("取消上传") } },
+            confirmButton = {
+                if (running) TextButton(enabled = !cancelling, onClick = {
+                    cancelling = true
+                    transferJob?.cancel()
+                }) { Text("取消上传") }
+                else TextButton(onClick = ::closeResults) { Text("完成") }
+            },
         )
     }
 
-    val canChoose = pickerDirectory == null && !readingMetadata && picked == null && active == null
+    val canChoose = pickerDirectory == null && !readingMetadata && review == null && active == null
     return WorkspaceUploadControl(canChoose, notice) { directory ->
         if (canChoose) {
             notice = null

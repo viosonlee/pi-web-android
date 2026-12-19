@@ -224,15 +224,20 @@ class MobileFlowTest {
     @Test fun notificationTapOpensRemoteChatInRunningActivity() {
         MockWebServer().use { server ->
             val paths = LinkedBlockingQueue<String>()
+            val startup = ChatStartupTestTrace()
             server.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.pathSegments.last()) {
-                    "events" -> socket()
-                    "transcript-snapshot" -> {
-                        paths.add(request.path!!)
-                        MockResponse().setBody("""{"page":{"messages":[{"role":"assistant","content":"任务结果"}]},"seq":12}""")
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    startup.request(request)
+                    return when (request.requestUrl!!.pathSegments.last()) {
+                        "events" -> socket { startup.mark("fixture WebSocket opened") }
+                        "transcript-snapshot" -> {
+                            paths.add(request.path!!)
+                            startup.mark("fixture supplied transcript snapshot")
+                            MockResponse().setBody("""{"page":{"messages":[{"role":"assistant","content":"任务结果"}]},"seq":12}""")
+                        }
+                        "notifications" -> MockResponse().setBody("""{"daemonInstanceId":"d","summary":{"sessionId":"s","cwd":"/work","inboxRevision":0},"dismissThrough":{"order":0,"overflowWatermark":0},"notifications":[]}""")
+                        else -> MockResponse().setBody("[]")
                     }
-                    "notifications" -> MockResponse().setBody("""{"daemonInstanceId":"d","summary":{"sessionId":"s","cwd":"/work","inboxRevision":0},"dismissThrough":{"order":0,"overflowWatermark":0},"notifications":[]}""")
-                    else -> MockResponse().setBody("[]")
                 }
             }
             val target = CompletionTarget(server.url("/").toString().trimEnd('/'), "far", "p", "w", "/work", "s")
@@ -244,7 +249,7 @@ class MobileFlowTest {
             pending.edit().putString("open:task", target.encode()).commit()
             val intent = Intent(ui.activity, MainActivity::class.java).putExtra("pi-web-completion", "task")
             ui.runOnUiThread { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(ui.activity, intent) }
-            waitText("任务结果")
+            startup.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) { waitText("任务结果") }
             assertTrue(paths.poll(1, TimeUnit.SECONDS)!!.startsWith("/api/machines/far/sessions/s/transcript-snapshot?cwd=%2Fwork"))
             assertFalse(pending.contains("open:task"))
             ui.onNode(hasSetTextAction()).performTextInput("未发出的草稿")
@@ -492,13 +497,16 @@ class MobileFlowTest {
     @Test fun shellStreamQueueToggleAndRecallFromComposer() {
         MockWebServer().use { server ->
             val ws = LinkedBlockingQueue<WebSocket>()
+            val startup = ChatStartupTestTrace()
             val actions = LinkedBlockingQueue<Pair<String, JSONObject>>()
             val first = """{"isStreaming":true,"queuedMessages":[{"kind":"steer","text":"队列样例"}]}"""
             val next = first.replace("steer","followUp")
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    startup.request(request)
                     val op = request.requestUrl!!.pathSegments.last()
-                    if (op == "events") return socket { ws.add(it) }
+                    if (op == "events") return socket { startup.mark("fixture WebSocket opened"); ws.add(it) }
+                    if (op == "transcript-snapshot") startup.mark("fixture supplied transcript snapshot")
                     if (op == "transcript-snapshot") return MockResponse().setBody("""{"page":{"messages":[{"role":"user","content":"准备"}]},"seq":1}""")
                     if (request.method == "POST") {
                         check(request.path!!.startsWith("/api/machines/far/sessions/s/"))
@@ -511,7 +519,7 @@ class MobileFlowTest {
             }
             val gateway = client(server)
             render { ChatScreen(gateway, session, {}) }
-            waitText("准备")
+            startup.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) { waitText("准备") }
             val socket = checkNotNull(ws.poll(3,TimeUnit.SECONDS))
             ui.onNode(hasSetTextAction()).performTextInput("!!echo fixture")
             waitText("执行 Shell · 不加入上下文")
