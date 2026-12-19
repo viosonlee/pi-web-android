@@ -160,7 +160,7 @@ suspend fun PiWebClient.createDirectory(
     machineId: String = "local",
 ) {
     val trimmed = path.trim('/')
-    writeFile(projectId, workspaceId, "$trimmed/.gitkeep", "", machineId = machineId)
+    writeFile(projectId, workspaceId, "$trimmed/.gitkeep", "", overwrite = false, machineId = machineId)
 }
 
 suspend fun PiWebClient.deleteFile(

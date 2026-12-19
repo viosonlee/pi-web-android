@@ -244,7 +244,7 @@ fun TerminalScreen(
                 singleLine = true,
             )
             Button(
-                enabled = connection != null,
+                enabled = connection?.isReady == true,
                 onClick = {
                     if (connection?.sendInput(draft + "\r") == true) draft = ""
                     else error = "终端未连接，命令未发送"

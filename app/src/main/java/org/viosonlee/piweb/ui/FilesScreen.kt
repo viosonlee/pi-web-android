@@ -385,6 +385,7 @@ private fun FileEditor(
             }
             editing -> OutlinedTextField(
                 value = text,
+                enabled = !saving,
                 onValueChange = { text = it },
                 modifier = Modifier.fillMaxSize().padding(top = 8.dp),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),

@@ -359,7 +359,8 @@ private fun SettingsScreen(
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var cookie by remember { mutableStateOf("") }
     Column(
-        modifier = Modifier.fillMaxSize().padding(20.dp),
+        modifier = Modifier.fillMaxSize().padding(20.dp)
+            .verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("PI WEB 服务器设置", fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -398,6 +399,7 @@ private fun SettingsScreen(
         OutlinedTextField(
             value = cookie, onValueChange = { cookie = it },
             label = { Text("在此粘贴入口链接（必填）") },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
