@@ -115,7 +115,7 @@ private sealed interface Screen {
     data object Settings : Screen
     data object Projects : Screen
     data class Sessions(val project: Project, val workspace: Workspace) : Screen
-    data class Chat(val session: SessionInfo, val project: Project, val workspace: Workspace) : Screen
+    data class Chat(val session: SessionInfo, val project: Project, val workspace: Workspace, val initialDraft: String = "") : Screen
     data class Files(val project: Project, val workspace: Workspace) : Screen
     data class Terminal(val project: Project, val workspace: Workspace) : Screen
     data object Manage : Screen
@@ -216,8 +216,9 @@ private fun PiWebApp(context: Context) {
             ChatScreen(
             client = client,
             session = current.session,
+            initialDraft = current.initialDraft,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
-            onSwitchSession = { screen = Screen.Chat(it, current.project, current.workspace) },
+            onSwitchSession = { s2, d -> screen = Screen.Chat(s2, current.project, current.workspace, d ?: "") },
             )
         }
     }
@@ -559,12 +560,12 @@ private fun SessionsScreen(
 }
 
 @Composable
-private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> Unit, onSwitchSession: (SessionInfo) -> Unit = {}) {
+private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> Unit, initialDraft: String = "", onSwitchSession: (SessionInfo, String?) -> Unit = { _, _ -> }) {
     val scope = rememberCoroutineScope()
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var status by remember { mutableStateOf(SessionStatus(false, false, null, null)) }
     var error by remember { mutableStateOf<String?>(null) }
-    var draft by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf(initialDraft) }
     var sending by remember { mutableStateOf(false) }
     var watermark by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
@@ -895,9 +896,12 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                     }.onSuccess { result ->
                                         result.message?.takeIf { it.isNotBlank() }
                                             ?.let { error = it }
-                                        result.promptDraft?.takeIf { it.isNotBlank() }
-                                            ?.let { draft = it }
-                                        result.session?.let { onSwitchSession(it) }
+                                        if (result.session != null) {
+                                            onSwitchSession(result.session, result.promptDraft)
+                                        } else {
+                                            result.promptDraft?.takeIf { it.isNotBlank() }
+                                                ?.let { draft = it }
+                                        }
                                     }.onFailure { error = it.message }
                                 }
                             }) { Text(option.label) }
@@ -990,8 +994,11 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                     if (result.type == "select" && result.requestId != null) {
                                         commandSelect = result
                                     }
-                                    result.promptDraft?.takeIf { it.isNotBlank() }?.let { draft = it }
-                                    result.session?.let { onSwitchSession(it) }
+                                    if (result.session != null) {
+                                        onSwitchSession(result.session, result.promptDraft)
+                                    } else {
+                                        result.promptDraft?.takeIf { it.isNotBlank() }?.let { draft = it }
+                                    }
                                 }
                                 sentAttachment == null -> client.prompt(session, text)
                                 sentAttachment.isInlineImage -> client.prompt(
