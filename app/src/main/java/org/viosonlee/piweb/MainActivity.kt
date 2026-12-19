@@ -201,12 +201,14 @@ private fun PiWebApp(context: Context) {
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
         )
-        is Screen.Chat -> ChatScreen(
+        is Screen.Chat -> androidx.compose.runtime.key(current.session.id) {
+            ChatScreen(
             client = client,
             session = current.session,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
             onSwitchSession = { screen = Screen.Chat(it, current.project, current.workspace) },
-        )
+            )
+        }
     }
 }
 
@@ -634,9 +636,12 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             // 最終メッセージでストリーミング途中の行を校正する（上流 applyFinalMessage 相当）。
             "message.end" -> event.optJSONObject("message")?.let { raw ->
                 applyFinalMessage(messages, raw)
-                raw.optJSONObject("details")?.let { details ->
-                    details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
-                }
+                val ask = raw.optJSONObject("details")?.optJSONObject("ask")
+                    ?.let { parseAskRequest(it) }
+                if (ask != null) askRequest = ask
+                else if (raw.optString("customType") == "pi-web.ask.answers" ||
+                    raw.optString("role") == "user"
+                ) askRequest = null
             }
             "dialog.opened", "dialog.closed" -> scope.launch {
                 runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
