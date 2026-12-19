@@ -273,6 +273,7 @@ private fun loadAndMigrateProfiles(
 
     // 移行回書き: 復号できた分は暗号化し直し、失敗分は元の値を保持する。
     val editor = prefs.edit()
+    editor.putString("baseUrl", profile.baseUrl)
     if (currentOk) editor.putString("cookie", secure.encrypt(currentCookie))
     if (raw != null) {
         val array = org.json.JSONArray()
