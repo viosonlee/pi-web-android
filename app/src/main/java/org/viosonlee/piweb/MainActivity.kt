@@ -100,7 +100,8 @@ import org.viosonlee.piweb.ui.ManageScreen
 import org.viosonlee.piweb.ui.MarkdownText
 import org.viosonlee.piweb.ui.ModelPickerDialog
 import org.viosonlee.piweb.ui.SlashCommandHints
-import org.viosonlee.piweb.ui.AutoUpdateCheck
+import org.viosonlee.piweb.ui.UpdateChecker
+import org.viosonlee.piweb.ui.UpdateWorkspace
 import org.viosonlee.piweb.ui.TerminalScreen
 import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 
@@ -117,7 +118,7 @@ internal fun normalizeCookie(input: String): String {
 internal fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
     val auth = authInput.replace(Regex("\\s+"), "")
     val link = Regex("https?://", RegexOption.IGNORE_CASE)
-    val useAuth = auth.contains("://") && normalizeCookie(auth).isNotBlank()
+    val useAuth = (auth.contains("://") || auth.startsWith("http", ignoreCase = true)) && normalizeCookie(auth).isNotBlank()
     val source = if (useAuth) auth else baseUrl.trim()
     if (link.findAll(source).count() != 1) return ""
     val url = source.substring(link.find(source)!!.range.first).toHttpUrlOrNull() ?: return ""
@@ -132,6 +133,8 @@ private fun isValidBaseUrl(url: String): Boolean {
     val parsed = okhttp3.HttpUrl.Companion.run { url.toHttpUrlOrNull() } ?: return false
     return (parsed.scheme == "http" || parsed.scheme == "https") && parsed.host.isNotBlank()
 }
+
+private enum class UpdateMode { Startup, Manual }
 
 private sealed interface Screen {
     data object Settings : Screen
@@ -197,7 +200,14 @@ private fun PiWebApp(context: Context) {
     val gateway = remember(profile) { PiWebClient(profile) }
     var machineId by remember(gateway) { mutableStateOf(LOCAL_MACHINE_ID) }
     val client = remember(gateway, machineId) { gateway.forMachine(machineId) }
-    AutoUpdateCheck()
+    var updates by remember { mutableStateOf<UpdateMode?>(UpdateMode.Startup) }
+    updates?.let { mode ->
+        val current = screen as? Screen.Sessions
+        val candidate = current?.let { UpdateWorkspace(profile.baseUrl, machineId, it.project.id, it.workspace.id) }
+        key(mode, profile) {
+            UpdateChecker(profile, mode == UpdateMode.Manual, candidate) { updates = null }
+        }
+    }
     androidx.activity.compose.BackHandler(enabled = screen !is Screen.Projects) {
         screen = when (val current = screen) {
             is Screen.Chat -> Screen.Sessions(current.project, current.workspace)
@@ -211,6 +221,7 @@ private fun PiWebApp(context: Context) {
     when (val current = screen) {
         Screen.Settings -> SettingsScreen(
             initial = profile,
+            onUpdates = { updates = UpdateMode.Manual },
             savedProfiles = savedProfiles,
             authError = authError,
             busy = profileBusy,
@@ -253,6 +264,7 @@ private fun PiWebApp(context: Context) {
             workspace = current.workspace,
             onBack = { screen = Screen.Projects },
             onOpenSession = { screen = Screen.Chat(it, current.project, current.workspace) },
+            onUpdates = { updates = UpdateMode.Manual },
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
         )
@@ -376,6 +388,7 @@ private fun persistServerProfiles(
 @Composable
 private fun SettingsScreen(
     initial: ServerProfile,
+    onUpdates: () -> Unit,
     savedProfiles: List<SavedServerProfile>,
     authError: String?,
     busy: Boolean,
@@ -392,6 +405,7 @@ private fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("PI WEB 服务器设置", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        TextButton(onClick = onUpdates) { Text("应用更新") }
         authError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
         }
@@ -578,6 +592,7 @@ private fun SessionsScreen(
     workspace: Workspace,
     onBack: () -> Unit,
     onOpenSession: (SessionInfo) -> Unit,
+    onUpdates: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
 ) {
@@ -616,6 +631,7 @@ private fun SessionsScreen(
                 }
             }) { Text("新建") }
         }
+        TextButton(onClick = onUpdates) { Text("应用更新") }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()

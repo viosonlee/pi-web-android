@@ -5,9 +5,8 @@ plugins {
 }
 
 // 私有リポジトリの Releases に匿名でアクセスしない。更新元は配布側が指定する。
-val reviewBuild = providers.gradleProperty("piwebReviewBuild").map { it == "true" }.orElse(false).get()
 val updateFeedUrl = providers.gradleProperty("piwebUpdateFeedUrl").orElse("").get()
-require(updateFeedUrl.isEmpty() || Regex("""https://[A-Za-z0-9._~:/?&=%+-]+""").matches(updateFeedUrl)) {
+require(updateFeedUrl.isEmpty() || Regex("""https://[A-Za-z0-9._~:/%+-]+""").matches(updateFeedUrl)) {
     "piwebUpdateFeedUrl must be an HTTPS URL without embedded credentials"
 }
 
@@ -20,8 +19,8 @@ android {
         applicationId = "org.viosonlee.piweb"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.3.1"
+        versionCode = 9
+        versionName = "0.3.2"
         manifestPlaceholders["appLabel"] = "PI WEB"
         buildConfigField("String", "UPDATE_FEED_URL", "\"$updateFeedUrl\"")
     }
@@ -45,14 +44,12 @@ android {
             }
         }
         debug {
-            if (reviewBuild) {
-                applicationIdSuffix = ".review"
-                manifestPlaceholders["appLabel"] = "PI WEB Review"
-            } else if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
+            if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -71,6 +68,10 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")

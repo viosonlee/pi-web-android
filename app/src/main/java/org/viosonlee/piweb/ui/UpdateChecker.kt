@@ -2,11 +2,19 @@ package org.viosonlee.piweb.ui
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,186 +28,186 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import org.viosonlee.piweb.BuildConfig
-import java.io.File
+import org.viosonlee.piweb.api.ServerProfile
 
-data class UpdateInfo(val tag: String, val versionCode: Int, val apkUrl: String, val notes: String)
-
-sealed interface UpdateResult {
-    data class Available(val info: UpdateInfo) : UpdateResult
-    data object UpToDate : UpdateResult
-    data object Disabled : UpdateResult
-    /** actionable は「リリースはあるが壊れている」場合で、起動時に明示する。 */
-    data class Failed(val reason: String, val actionable: Boolean = false) : UpdateResult
+@Suppress("DEPRECATION")
+private fun PackageInfo.identity(): ApkIdentity {
+    val certificates = if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures
+    val code = if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
+    return ApkIdentity(packageName, code, certificates.orEmpty().map { it.toCharsString() }.toSet())
 }
 
-/**
- * 更新確認。タグ解析不能・新版に APK 無し・空応答は「最新」と判定せず Failed にする。
- */
-suspend fun checkForUpdateResult(): UpdateResult = withContext(Dispatchers.IO) {
-    val feed = BuildConfig.UPDATE_FEED_URL
-    if (feed.isBlank()) return@withContext UpdateResult.Disabled
-    runCatching {
-        val client = OkHttpClient.Builder().followSslRedirects(false).build()
-        val request = Request.Builder()
-            .url(feed)
-            .header("Accept", "application/vnd.github+json")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException(
-                    "更新源不可访问：HTTP ${response.code}（仓库私有或无发布）",
-                )
+@Suppress("DEPRECATION")
+private fun verifyApk(context: Context, file: File, code: Int) {
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    val pm = context.packageManager
+    val installed = pm.getPackageInfo(context.packageName, flags)
+    val downloaded = checkNotNull(pm.getPackageArchiveInfo(file.absolutePath, flags)) { "无法读取安装包或签名" }
+    verifyUpgrade(installed.identity(), downloaded.identity(), code)
+}
+
+private fun installApk(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/vnd.android.package-archive")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    })
+}
+
+@Composable
+internal fun UpdateChecker(
+    profile: ServerProfile,
+    manual: Boolean,
+    candidate: UpdateWorkspace?,
+    http: OkHttpClient = remember { OkHttpClient() },
+    dismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("updates", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    var url by remember { mutableStateOf(prefs.getString("url", BuildConfig.UPDATE_FEED_URL).orEmpty()) }
+    var workspace by remember {
+        mutableStateOf(prefs.getString("workspace", null)?.let { runCatching { UpdateWorkspace.decode(it) }.getOrNull() })
+    }
+    var checking by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var available by remember { mutableStateOf<UpdateInfo?>(null) }
+    val feed = remember(workspace, profile, http) { UpdateFeed(workspace, profile, http) }
+
+    suspend fun checkNow() {
+        checking = true
+        message = null
+        try {
+            when (val result = feed.checkForUpdateResult(url.trim(), BuildConfig.VERSION_CODE)) {
+                is UpdateResult.Available -> available = result.info
+                is UpdateResult.Failed -> if (manual || result.actionable) message = result.reason
+                UpdateResult.UpToDate -> if (manual) message = "已是最新版本"
+                UpdateResult.Disabled -> if (manual) message = "已关闭自动更新"
             }
-            val body = response.body?.string()
-                ?: throw IllegalStateException("更新检查失败：空响应")
-            val root = JSONObject(body)
-            val tag = root.optString("tag_name")
-            // タグ形式 v<versionName>-<versionCode>、例 v0.2.2-5
-            val code = tag.substringAfterLast('-').toIntOrNull()
-                ?: throw IllegalStateException("无法解析最新版本标签：$tag")
-            if (code <= BuildConfig.VERSION_CODE) {
-                UpdateResult.UpToDate
-            } else {
-                val assets = root.optJSONArray("assets")
-                var apkUrl: String? = null
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(i)
-                        if (asset.optString("name").endsWith(".apk")) {
-                            apkUrl = asset.optString("browser_download_url")
-                                .takeIf { it.startsWith("https://") }
-                            if (apkUrl != null) break
+        } finally {
+            checking = false
+        }
+    }
+
+    LaunchedEffect(Unit) { if (!manual) checkNow() }
+
+    val info = available
+    if (info != null) {
+        UpdatePrompt(info, feed, dismiss)
+    } else if (manual) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("应用更新 · ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("保存后启动时自动检查，安装前会询问。")
+                    workspace?.let { selected ->
+                        Text("私有工作区：${selected.server} · ${selected.machine} / ${selected.project} / ${selected.workspace}")
+                        TextButton(enabled = !checking, onClick = { workspace = null; message = null }) { Text("改用 HTTPS 地址") }
+                    } ?: OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it; message = null },
+                        enabled = !checking,
+                        singleLine = true,
+                        label = { Text("HTTPS 更新清单地址") },
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    )
+                    if (candidate == null) {
+                        Text("也可进入项目工作区，选择「应用更新」绑定私有目录。")
+                    } else if (candidate != workspace) {
+                        TextButton(enabled = !checking, onClick = { workspace = candidate; message = null }) {
+                            Text("使用此工作区的 pi-web-updates 目录")
                         }
                     }
+                    TextButton(enabled = !checking, onClick = {
+                        prefs.edit().clear().putString("url", "").apply()
+                        workspace = null
+                        url = ""
+                        message = "已关闭自动更新"
+                    }) { Text("关闭自动更新") }
+                    message?.let { Text(it) }
                 }
-                val url = apkUrl
-                    ?: throw IllegalStateException("新版本 $tag 没有 APK 安装包，无法更新")
-                UpdateResult.Available(UpdateInfo(tag, code, url, root.optString("body")))
-            }
-        }
-    }.getOrElse {
-        val message = it.message ?: "更新检查失败"
-        // ネットワーク・アクセス不可は起動のたびに邪魔しない。
-        // タグ解析不能・APK 無しは「最新」と誤認させないため明示する。
-        UpdateResult.Failed(
-            message,
-            actionable = message.startsWith("无法解析") || message.contains("没有 APK"),
+            },
+            confirmButton = {
+                TextButton(enabled = !checking, onClick = {
+                    val selected = workspace
+                    val address = if (selected == null) url.trim() else ""
+                    if (selected == null && !validUpdateUrl(address)) {
+                        message = "请输入不含凭据、查询参数或片段的 HTTPS 地址"
+                    } else {
+                        prefs.edit().putString("url", address).putString("workspace", selected?.encode()).apply()
+                        scope.launch { checkNow() }
+                    }
+                }) { Text(if (checking) "正在检查…" else "保存并检查更新") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("关闭") } },
+        )
+    } else if (message != null) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("更新检查失败") },
+            text = { Text(message.orEmpty()) },
+            confirmButton = { TextButton(onClick = dismiss) { Text("知道了") } },
         )
     }
 }
 
-private suspend fun downloadApk(context: Context, url: String, onProgress: (Float) -> Unit): File =
-    withContext(Dispatchers.IO) {
-        val client = OkHttpClient.Builder().followSslRedirects(false).build()
-        val request = Request.Builder().url(url).build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("下载失败：HTTP ${response.code}")
-            val body = response.body ?: throw IllegalStateException("空响应")
-            val total = body.contentLength()
-            val file = File(context.cacheDir, "pi-web-android-update.apk")
-            body.byteStream().use { input ->
-                file.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        done += read
-                        if (total > 0) {
-                            val progress = done.toFloat() / total
-                            withContext(Dispatchers.Main) { onProgress(progress) }
-                        }
-                    }
-                }
-            }
-            file
-        }
-    }
-
-private fun installApk(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, "application/vnd.android.package-archive")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(intent)
-}
-
-/** 起動時に一度だけ更新を確認し、新版があればダイアログで案内する。 */
 @Composable
-fun AutoUpdateCheck() {
+private fun UpdatePrompt(info: UpdateInfo, feed: UpdateFeed, dismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var update by remember { mutableStateOf<UpdateInfo?>(null) }
     var downloading by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(0f) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        when (val result = checkForUpdateResult()) {
-            is UpdateResult.Available -> update = result.info
-            is UpdateResult.Failed -> if (result.actionable) error = result.reason
-            UpdateResult.UpToDate, UpdateResult.Disabled -> Unit
-        }
-    }
-
-    // チェック失敗は「最新」と混同しないよう明示する。
-    if (update == null) {
-        error?.let { message ->
-            AlertDialog(
-                onDismissRequest = { error = null },
-                title = { Text("更新检查失败") },
-                text = { Text(message) },
-                confirmButton = {
-                    TextButton(onClick = { error = null }) { Text("知道了") }
-                },
-            )
-        }
-        return
-    }
-    val info = update!!
     AlertDialog(
-        onDismissRequest = { if (!downloading) update = null },
+        onDismissRequest = dismiss,
         title = { Text("新版本 ${info.tag}") },
         text = {
-            Column {
-                if (info.notes.isNotBlank()) Text(info.notes.take(500))
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (info.notes.isNotBlank()) Text(info.notes)
                 if (downloading) {
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    )
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
                 }
                 error?.let { Text(it, modifier = Modifier.padding(top = 8.dp)) }
             }
         },
         confirmButton = {
-            TextButton(
-                enabled = !downloading,
-                onClick = {
-                    downloading = true
-                    error = null
-                    scope.launch {
-                        runCatching {
-                            val file = downloadApk(context, info.apkUrl) { progress = it }
-                            installApk(context, file)
-                        }.onFailure { error = it.message }
+            TextButton(enabled = !downloading, onClick = {
+                scope.launch {
+                    try {
+                        if (!context.packageManager.canRequestPackageInstalls()) {
+                            error = "允许安装此来源的应用后，请返回并再次点「立即更新」"
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+                            return@launch
+                        }
+                        downloading = true
+                        progress = 0f
+                        error = null
+                        val file = feed.downloadApk(context.cacheDir, info, { verifyApk(context, it, info.versionCode) }) {
+                            withContext(Dispatchers.Main) { progress = it }
+                        }
+                        installApk(context, file)
+                        dismiss()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: IllegalStateException) {
+                        error = e.message
+                    } catch (_: Exception) {
+                        error = "下载或启动安装失败，请检查网络、存储空间和安装权限"
+                    } finally {
                         downloading = false
                     }
-                },
-            ) { Text(if (downloading) "下载中" else "立即更新") }
+                }
+            }) { Text(if (downloading) "下载中" else "立即更新") }
         },
-        dismissButton = {
-            TextButton(enabled = !downloading, onClick = { update = null }) { Text("稍后") }
-        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(if (downloading) "取消" else "稍后") } },
     )
 }

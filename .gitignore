@@ -7,3 +7,9 @@ app/build/
 captures/
 .externalNativeBuild/
 .cxx/
+
+.kotlin/
+*.jks
+*.keystore
+pi-web-updates/
+keystore.pass

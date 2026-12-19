@@ -12,7 +12,7 @@ JDK 17 と Android SDK 35（Build Tools 35.0.0）が必要。対応端末は And
 ```
 
 Debug APK は `app/build/outputs/apk/debug/` に出力される。
-既存のアプリに上書きせず実機確認する場合は、`./gradlew -PpiwebReviewBuild=true assembleDebug` で「PI WEB Review」を作成する。
+通常のパッケージ名は `org.viosonlee.piweb`。配布に使用するテスト署名は固定する。
 接続情報はアプリの「服务器设置」で入力する。認証情報や署名用の秘密鍵はリポジトリに置かない。
 
 ## レビュー用の動作確認
@@ -29,9 +29,8 @@ Debug APK は `app/build/outputs/apk/debug/` に出力される。
 Web 固有の UI（例：プラグイン専用ビュー）、バックグラウンド完了通知、完全な端末エミュレーションは対象外。
 Android の履歴スナップショットは直近 100 件で、送信のサーバー側冪等性はプロトコルに依存する。
 
-アプリの自動更新は既定で無効。配布先が用意できたときだけ、GitHub Releases 互換の HTTPS JSON エンドポイントを
-ビルド時に `-PpiwebUpdateFeedUrl=https://…` で指定する。私有 Releases の URL やアクセストークンは埋め込まない。
-署名とタグによる公開は、レビュー・実機確認と配布方法の決定後に行う。
+「应用更新」からプライベートな pi-web ワークスペース、または HTTPS の更新フィードを設定できる。
+未設定時の自動確認は無効。ビルド、固定署名、更新ファイルの配置、実機確認は [TESTING.md](TESTING.md) を参照。
 
 ## ライセンス
 

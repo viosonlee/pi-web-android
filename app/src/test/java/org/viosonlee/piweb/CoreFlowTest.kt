@@ -1,5 +1,7 @@
 package org.viosonlee.piweb
 
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -11,8 +13,6 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.viosonlee.piweb.api.*
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 
 class CoreFlowTest {
     private val token = "a".repeat(64)
@@ -24,6 +24,8 @@ class CoreFlowTest {
         assertEquals("https://host.test/pi/web", normalizeBaseUrl("https://host.test/pi/web/", token))
         assertEquals("pi_auth=$token", normalizeCookie(token.chunked(32).joinToString("\n")))
         assertEquals("", normalizeCookie("a".repeat(65)))
+        assertEquals("", normalizeBaseUrl("https://old.test", "https:/new.test/$token"))
+        assertEquals("", normalizeBaseUrl("https://old.test", "https://one.test https://two.test/$token"))
     }
 
     @Test fun remotePdfPreviewUsesGatewayAndRejectsOversizedChunkedData() = runBlocking {
@@ -118,5 +120,38 @@ class CoreFlowTest {
         assertEquals("seed more! end", messages.single().plainText)
         applyFinalMessage(messages, JSONObject("""{"role":"assistant","streamId":"id","content":"final"}"""))
         assertEquals("final", messages.single().plainText)
+    }
+
+    @Test fun nestedGatewayRoutesLoginProjectsPromptAndAbortToSelectedMachine() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""[{"id":"p","name":"project"}]"""))
+            server.enqueue(MockResponse().setBody("""{"workspaces":[{"id":"w","path":"/repo x"}]}"""))
+            server.enqueue(MockResponse().setBody("""[{"id":"s","cwd":"/repo x"}]"""))
+            server.enqueue(MockResponse().setBody("{}"))
+            server.enqueue(MockResponse().setBody("{}"))
+            server.enqueue(MockResponse().setResponseCode(401))
+            val base = normalizeBaseUrl(server.url("/pi/").toString(), token)
+            val client = PiWebClient(ServerProfile("gateway", base, normalizeCookie(token))).forMachine("far")
+            val project = client.projects().single()
+            val workspace = client.workspaces(project.id).single()
+            val selected = client.sessions(workspace.path).single()
+            client.prompt(selected, "hello")
+            client.abort(selected)
+            val denied = runCatching { client.projects() }.exceptionOrNull()
+            assertTrue(denied is PiWebException && denied.message.orEmpty().contains("401"))
+            val routes = listOf("projects", "projects/p/workspaces", "sessions?cwd=%2Frepo+x",
+                "sessions/s/prompt", "sessions/s/abort", "projects")
+            for (route in routes) {
+                val request = server.takeRequest()
+                assertEquals("/pi/api/machines/far/$route", request.path)
+                assertEquals("pi_auth=$token", request.getHeader("Cookie"))
+                if (route.endsWith("prompt") || route.endsWith("abort")) {
+                    assertEquals("POST", request.method)
+                    val body = JSONObject(request.body.readUtf8())
+                    assertEquals("/repo x", body.getString("cwd"))
+                    if (route.endsWith("prompt")) assertEquals("hello", body.getString("text"))
+                }
+            }
+        }
     }
 }
