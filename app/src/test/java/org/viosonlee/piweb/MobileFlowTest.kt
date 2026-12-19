@@ -307,6 +307,121 @@ class MobileFlowTest {
         }
     }
 
+    @Test fun repeatedNotificationRevalidatesCurrentChatAndKeepsDraftAcrossArchiveStateChanges() {
+        MockWebServer().use { server ->
+            val archived = AtomicReference(false)
+            val snapshotText = AtomicReference("原实时任务消息")
+            val lookups = LinkedBlockingQueue<String>()
+            val sockets = java.util.concurrent.atomic.AtomicInteger()
+            val socketClosures = LinkedBlockingQueue<Int>()
+            val writes = LinkedBlockingQueue<String>()
+            val startup = ChatStartupTestTrace()
+            val machinePath = "/api/machines/far"
+            val sessionPath = "$machinePath/sessions/s"
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    startup.request(request)
+                    val url = checkNotNull(request.requestUrl)
+                    if (request.method != "GET") {
+                        writes.add(checkNotNull(request.path))
+                        return MockResponse().setResponseCode(405)
+                    }
+                    return when (url.encodedPath) {
+                        "$machinePath/projects" -> {
+                            lookups.add(checkNotNull(request.path))
+                            MockResponse().setBody("""[{"id":"p","name":"通知项目","path":"/work"}]""")
+                        }
+                        "$machinePath/projects/p/workspaces" -> {
+                            lookups.add(checkNotNull(request.path))
+                            MockResponse().setBody("""{"workspaces":[{"id":"w","projectId":"p","path":"/work","isMain":true}]}""")
+                        }
+                        "$machinePath/sessions" -> {
+                            lookups.add(checkNotNull(request.path))
+                            MockResponse().setBody("""[{"id":"s","cwd":"/work","name":"同一个任务","archived":${archived.get()}}]""")
+                        }
+                        "$sessionPath/events" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                startup.mark("fixture WebSocket opened")
+                                sockets.incrementAndGet()
+                            }
+
+                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                                socketClosures.add(code)
+                                webSocket.close(1000, null)
+                            }
+                        })
+                        "$sessionPath/transcript-snapshot" -> {
+                            startup.mark("fixture supplied transcript snapshot")
+                            val text = snapshotText.get()
+                            MockResponse().setBody("""{"page":{"messages":[{"role":"assistant","content":"$text"}]},"seq":12}""")
+                        }
+                        "$sessionPath/messages" -> {
+                            if (url.queryParameter("cwd") != "/work" || url.queryParameter("before") != null)
+                                return MockResponse().setResponseCode(400)
+                            MockResponse().setBody("""{"start":0,"total":1,"messages":[{"role":"assistant","content":"当前任务是只读的"}]}""")
+                        }
+                        "$sessionPath/notifications" -> MockResponse().setBody("""{"daemonInstanceId":"d","summary":{"sessionId":"s","cwd":"/work","inboxRevision":0},"dismissThrough":{"order":0,"overflowWatermark":0},"notifications":[]}""")
+                        else -> MockResponse().setBody("[]")
+                    }
+                }
+            }
+
+            fun assertScopedLookup() {
+                for (path in listOf("$machinePath/projects", "$machinePath/projects/p/workspaces",
+                    "$machinePath/sessions?cwd=%2Fwork")) {
+                    ui.waitUntil(5000) { lookups.peek() != null }
+                    assertEquals(path, lookups.poll())
+                }
+            }
+
+            val target = CompletionTarget(server.url("/").toString().trimEnd('/'), "far", "p", "w", "/work", "s")
+            try {
+                ui.activity.getSharedPreferences("servers", Context.MODE_PRIVATE).edit()
+                    .clear().putString("baseUrl", target.server).putString("cookie", "pi_auth=fixture").commit()
+                ui.activityRule.scenario.recreate()
+                waitText("项目")
+
+                fun tap(token: String) {
+                    val pending = ui.activity.getSharedPreferences("pi-web-completion", Context.MODE_PRIVATE)
+                    assertTrue(pending.edit().putString("open:$token", target.encode()).commit())
+                    val intent = Intent(ui.activity, MainActivity::class.java).putExtra("pi-web-completion", token)
+                    ui.runOnUiThread { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(ui.activity, intent) }
+                    assertFalse(pending.contains("open:$token"))
+                }
+
+                val draft = "此草稿尚未发送"
+                tap("same-chat-live")
+                startup.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) { waitText("原实时任务消息") }
+                assertScopedLookup()
+                ui.onNode(hasSetTextAction()).performTextInput(draft)
+                ui.onNode(hasSetTextAction() and hasText(draft)).assertExists()
+                ui.waitUntil(5000) { sockets.get() == 1 }
+
+                archived.set(true)
+                tap("same-chat-archived")
+                startup.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) { waitText("当前任务是只读的") }
+                assertScopedLookup()
+                ui.onNodeWithText("已归档 · 只读").assertExists()
+                ui.onNode(hasSetTextAction()).assertDoesNotExist()
+                ui.onNodeWithContentDescription("发送").assertDoesNotExist()
+                assertEquals(1000, socketClosures.poll(3, TimeUnit.SECONDS))
+                assertEquals(1, sockets.get())
+
+                archived.set(false)
+                snapshotText.set("恢复后的任务消息")
+                tap("same-chat-unarchived")
+                startup.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) { waitText("恢复后的任务消息") }
+                assertScopedLookup()
+                ui.onNodeWithText("已归档 · 只读").assertDoesNotExist()
+                ui.onNode(hasSetTextAction() and hasText(draft)).assertExists()
+                ui.waitUntil(5000) { sockets.get() == 2 }
+                assertTrue(writes.isEmpty())
+            } finally {
+                render {}
+            }
+        }
+    }
+
     @Test fun pluginTrayAndComposerAtPhoneWidth() {
         MockWebServer().use { server ->
             val sockets = LinkedBlockingQueue<WebSocket>()

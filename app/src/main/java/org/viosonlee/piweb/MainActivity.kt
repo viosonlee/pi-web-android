@@ -232,9 +232,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         val sameChat = current is Screen.Chat && profile.baseUrl == target.server &&
             machineId == target.machine && current.project.id == target.project && current.workspace.id == target.workspace &&
             current.session.id == target.session && current.session.cwd == target.cwd
-        if (sameChat) {
-            LaunchedEffect(target) { consumed() }
-        } else if (!approvedResult && (current is Screen.Chat || current is Screen.Files || current is Screen.Terminal)) {
+        if (!sameChat && !approvedResult && (current is Screen.Chat || current is Screen.Files || current is Screen.Terminal)) {
             AlertDialog(
                 onDismissRequest = consumed,
                 title = { Text("打开任务结果？") },
@@ -261,7 +259,11 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                         if (resolved == null) resultError = "找不到通知对应的工作区或会话。"
                         else {
                             machineId = target.machine
-                            screen = Screen.Chat(resolved.session, resolved.project, resolved.workspace)
+                            val openChat = startedAt.first as? Screen.Chat
+                            screen = if (sameChat && openChat != null) {
+                                // Same compose identity: update server state without replacing the draft.
+                                openChat.copy(session = resolved.session, project = resolved.project, workspace = resolved.workspace)
+                            } else Screen.Chat(resolved.session, resolved.project, resolved.workspace)
                         }
                     }
                 } catch (e: CancellationException) {
@@ -831,8 +833,8 @@ internal fun ChatScreen(
 ) {
     val scope = rememberCoroutineScope()
     val messages = remember { mutableStateListOf<ChatMessage>() }
-    val tray = remember(client, session.id) { NoticeTrayState(client, session, scope) }
-    var title by remember(session.id) { mutableStateOf(session.title) }
+    val tray = remember(client, session.id, session.archived) { NoticeTrayState(client, session, scope) }
+    var title by remember(session.id, session.title) { mutableStateOf(session.title) }
     var status by remember { mutableStateOf(SessionStatus(false, false, null, null)) }
     var error by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf(initialDraft) }
@@ -956,7 +958,7 @@ internal fun ChatScreen(
     val pickAttachment = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetMultipleContents(),
     ) { uris ->
-        if (uris.isNotEmpty() && !sending) {
+        if (uris.isNotEmpty() && !sending && !session.archived) {
             cancelAttachmentRead()
             val ticket = attachmentEpoch.advance()
             attachmentReading = true
@@ -990,6 +992,13 @@ internal fun ChatScreen(
         if (session.archived) {
             val requestedBranch = branchEpoch
             pauseArchivedPagination()
+            cancelAttachmentRead()
+            status = SessionStatus(false, false, null, null)
+            askRequest = null
+            commandSelect = null
+            treeSnapshot = null
+            showModels = false
+            showThinking = false
             try {
                 val page = client.earlierTranscript(session)
                 ensureActive()
@@ -1148,7 +1157,7 @@ internal fun ChatScreen(
         ) tailScroll++
     }
 
-    DisposableEffect(client, session.id, branchEpoch) {
+    DisposableEffect(client, session.id, branchEpoch, session.archived) {
         var socket: WebSocket? = null
         var disposed = false
         var generation = 0
@@ -1247,7 +1256,11 @@ internal fun ChatScreen(
                 },
             )
         }
-        if (!session.archived) connect()
+        if (!session.archived) {
+            historyReady = false
+            invalidateEarlierReads()
+            connect()
+        }
         onDispose {
             disposed = true
             generation++
@@ -1285,7 +1298,7 @@ internal fun ChatScreen(
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val trayHeight = (maxHeight * 0.42f).coerceAtLeast(56.dp)
             Column(Modifier.fillMaxSize()) {
-                NoticeTray(tray, Modifier.heightIn(max = trayHeight))
+                if (!session.archived) NoticeTray(tray, Modifier.heightIn(max = trayHeight))
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp).heightIn(max = 76.dp)
@@ -1315,7 +1328,7 @@ internal fun ChatScreen(
                         else MessageBubble(message, client, session)
                     }
                 }
-                Column(Modifier.fillMaxWidth().heightIn(max = this@BoxWithConstraints.maxHeight * 0.60f)
+                if (!session.archived) Column(Modifier.fillMaxWidth().heightIn(max = this@BoxWithConstraints.maxHeight * 0.60f)
                     .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp)) {
                     for (dialog in status.pendingDialogs) {
                         key(dialog.dialogId) {
@@ -1351,6 +1364,10 @@ internal fun ChatScreen(
                     }
                 }
             }
+        }
+        if (session.archived) {
+            Text("已归档 · 只读", Modifier.padding(16.dp))
+            return@Column
         }
         commandSelect?.let { select ->
             AlertDialog(
@@ -1451,10 +1468,6 @@ internal fun ChatScreen(
                     }
                 },
             )
-        }
-        if (session.archived) {
-            Text("已归档 · 只读", Modifier.padding(16.dp))
-            return@Column
         }
         QueueBar(client, session, status, follow, { follow = it }, { status = it },
             { draft = if (draft.isBlank()) it else "$it\n$draft" }, { error = it })
