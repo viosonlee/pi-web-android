@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.viosonlee.piweb.api.workspaceAudioMime
+import org.viosonlee.piweb.api.workspaceAudioSource
 import org.viosonlee.piweb.api.FileContent
 import org.viosonlee.piweb.api.FileEntry
 import org.viosonlee.piweb.api.PiWebClient
@@ -80,6 +82,7 @@ fun FilesScreen(
     var reloadKey by remember { mutableStateOf(0) }
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
     var openFile by remember { mutableStateOf<FileContent?>(null) }
+    var audioEntry by remember(client, project.id, workspace.id) { mutableStateOf<FileEntry?>(null) }
     var openFilePath by remember { mutableStateOf<String?>(null) }
     val openEpoch = remember(client, project.id, workspace.id) { UiRequestEpoch() }
     var openJob by remember(openEpoch) { mutableStateOf<Job?>(null) }
@@ -110,6 +113,10 @@ fun FilesScreen(
 
     fun back() {
         when {
+            audioEntry != null -> {
+                abandonOpen()
+                audioEntry = null
+            }
             openFile != null -> {
                 abandonOpen()
                 openFile = null
@@ -157,6 +164,32 @@ fun FilesScreen(
         }
     }
 
+    val download = key(client, project.id, workspace.id) {
+        workspaceDownloadControl(client, project.id, workspace.id)
+    }
+    audioEntry?.let { entry ->
+        key(client, project.id, workspace.id, entry.path) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                MobileHeader(entry.name, entry.path, ::back)
+                download.notice?.let { Text(it, fontSize = 13.sp) }
+                WorkspaceAudioPreview(
+                    openPlayer = {
+                        val source = client.workspaceAudioSource(project.id, workspace.id, entry.path)
+                        try {
+                            AndroidAudioPreviewPlayer(source)
+                        } catch (e: Exception) {
+                            source.close()
+                            throw e
+                        }
+                    },
+                    downloadEnabled = download.enabled,
+                    onDownload = { download.start(entry) },
+                )
+            }
+        }
+        return
+    }
+
     val opened = openFile
     if (opened != null && openFilePath != null) {
         // パスをキーにして編集状態をファイルごとに隔離する。
@@ -175,9 +208,6 @@ fun FilesScreen(
 
     val upload = key(client, project.id, workspace.id) {
         workspaceUploadControl(client, project.id, workspace.id) { reloadKey++ }
-    }
-    val download = key(client, project.id, workspace.id) {
-        workspaceDownloadControl(client, project.id, workspace.id)
     }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(project.name, "/$currentPath", ::back) {
@@ -228,6 +258,10 @@ fun FilesScreen(
                         modifier = Modifier.fillMaxWidth().clickable {
                             if (entry.isDirectory) {
                                 navigateTo(entry.path)
+                            } else if (workspaceAudioMime(entry.path) != null) {
+                                abandonOpen()
+                                error = null
+                                audioEntry = entry
                             } else {
                                 abandonOpen()
                                 val token = openEpoch.token()

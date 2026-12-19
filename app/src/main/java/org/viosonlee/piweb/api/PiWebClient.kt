@@ -64,6 +64,12 @@ class PiWebClient private constructor(
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
             .newCall(requestBuilder(path).get().header("Accept-Encoding", "identity").build())
 
+    internal fun newWorkspaceAudioCall(path: String, start: Long, end: Long): Call =
+        http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            .newCall(requestBuilder(path).get().header("Accept-Encoding", "identity")
+                .header("Range", "bytes=$start-$end").build())
+            .also { it.timeout().timeout(15, java.util.concurrent.TimeUnit.SECONDS) }
+
     /** Raw authenticated request for feature modules; path is relative to the base URL. */
     suspend fun rawRequest(
         method: String,
