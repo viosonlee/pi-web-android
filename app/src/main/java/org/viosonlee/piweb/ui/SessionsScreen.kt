@@ -30,11 +30,12 @@ internal fun SessionsScreen(
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenGit: (() -> Unit)? = null,
+    onOpenScheduledConversation: ((ResolvedScheduledConversation) -> Unit)? = null,
 ) = key(client, project.id, workspace.id, workspace.path) {
     var panel by remember { mutableStateOf<String?>(null) }
     when (panel) {
         "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
-        "scheduled" -> SchedulePanel(client, workspace) { panel = null }
+        "scheduled" -> SchedulePanel(client, workspace, onOpenScheduledConversation) { panel = null }
         else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
             onOpenFiles, onOpenTerminal, onOpenGit) { panel = it }
     }

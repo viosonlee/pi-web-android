@@ -1,8 +1,13 @@
 package org.viosonlee.piweb.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -40,23 +45,43 @@ internal fun TrustDialog(client: PiWebClient, workspace: Workspace, close: () ->
         } finally { busy = false }
     }
     LaunchedEffect(client, workspace) { load() }
-    AlertDialog(onDismissRequest = { if (!busy) close() }, title = { Text("工作区信任") }, text = {
-        Column {
-            Text("机器 · ${client.defaultMachineId}")
-            Text(current?.path ?: workspace.path)
-            current?.let {
-                Text(if (it.trusted) "已信任" else "未信任")
-                if (it.decision == null) Text("尚未单独设置")
-                Text("信任后可能加载此目录的项目配置和扩展。仅信任你了解的代码。")
+    // Keep dialog actions present across the initial read so focus and layout don't
+    // oscillate while the body grows from the loading hint to the trust details.
+    val before = current
+    val pending = busy
+    val problem = error
+    AlertDialog(
+        modifier = Modifier.widthIn(max = 500.dp).fillMaxWidth(0.92f),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = { if (!busy) close() },
+        title = { Text("工作区信任") },
+        text = {
+            Column {
+                Text("机器 · ${client.defaultMachineId}")
+                Text(before?.path ?: workspace.path)
+                before?.let {
+                    Text(if (it.trusted) "已信任" else "未信任")
+                    if (it.decision == null) Text("尚未单独设置")
+                    Text("信任后可能加载此目录的项目配置和扩展。仅信任你了解的代码。")
+                }
+                if (pending) Text("正在核对…")
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-            if (busy) Text("正在核对…")
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        }
-    }, confirmButton = {
-        val before = current
-        if (!busy && error != null) TextButton(onClick = { scope.launch { load() } }) { Text("重新读取") }
-        else if (!busy && before != null) TextButton(enabled = !busy, onClick = {
-            if (!busy) scope.launch { load(!before.trusted) }
-        }) { Text(if (before.trusted) "撤销信任" else "信任工作区") }
-    }, dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("关闭") } })
+        },
+        confirmButton = {
+            TextButton(enabled = !pending && (problem != null || before != null), onClick = {
+                if (!busy) {
+                    if (error != null) scope.launch { load() }
+                    else current?.let { latest -> scope.launch { load(!latest.trusted) } }
+                }
+            }) {
+                Text(when {
+                    problem != null -> "重新读取"
+                    before?.trusted == true -> "撤销信任"
+                    else -> "信任工作区"
+                })
+            }
+        },
+        dismissButton = { TextButton(onClick = close, enabled = !pending) { Text("关闭") } },
+    )
 }

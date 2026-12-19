@@ -66,8 +66,7 @@ class TerminalReconnectUiTest {
                                         openedIds.add(frame.getJSONObject("input").getString("terminalId"))
                                         if (run == 2) webSocket.send(output("origin-output", replay = true))
                                         webSocket.send(READY)
-                                        if (run == 1) webSocket.send(output("origin-output"))
-                                        else webSocket.send(output("-after-reconnect"))
+                                        if (run > 1) webSocket.send(output("-after-reconnect"))
                                     }
                                     "data" -> frame.getJSONObject("data").also { data ->
                                         if (data.optString("type") == "input") receivedInput.add(run to data.getString("data"))
@@ -80,14 +79,19 @@ class TerminalReconnectUiTest {
                 }
             }
             render(server)
-            waitText("origin-output")
-            val first = checkNotNull(sockets.poll(2, TimeUnit.SECONDS))
+            // This fault-injection test deliberately begins after a confirmed first attach.
+            // Separate handshake, initial render and reconnect so the failing phase is identifiable.
+            awaitTerminalPhase("首连接就绪", "已连接", openedIds)
+            val first = checkNotNull(sockets.poll(2, TimeUnit.SECONDS)) { "First mock socket not opened" }
+            assertEquals(listOf("same-terminal"), openedIds.toList())
+            assertTrue(first.send(output("origin-output")))
+            awaitTerminalPhase("首段输出", "origin-output", openedIds)
             ui.onNode(hasSetTextAction()).performTextInput("first-input")
             ui.onNodeWithText("发送").assertIsEnabled().performClick()
             assertEquals(1 to "first-input\r", receivedInput.poll(2, TimeUnit.SECONDS))
             ui.onNode(hasSetTextAction()).performTextInput("unsent-draft")
             first.close(1011, "fixture network interruption")
-            waitText("origin-output-after-reconnect")
+            awaitTerminalPhase("重连回放和实时输出", "origin-output-after-reconnect", openedIds)
             assertEquals(listOf("same-terminal", "same-terminal"), openedIds.toList())
             ui.onNodeWithText("unsent-draft").assertExists()
             assertNull(receivedInput.poll(300, TimeUnit.MILLISECONDS))
@@ -110,7 +114,10 @@ class TerminalReconnectUiTest {
                     "terminal.attach" -> {
                         opened.incrementAndGet()
                         socket(onOpen = { sockets.add(it) }, onFrame = { webSocket, frame ->
-                            if (frame.optString("kind") == "open") webSocket.send(READY)
+                            if (frame.optString("kind") == "open") {
+                                webSocket.send(READY)
+                                webSocket.send(output("first-ready-output"))
+                            }
                         })
                     }
                     else -> MockResponse().setResponseCode(404)
@@ -118,6 +125,7 @@ class TerminalReconnectUiTest {
             }
             render(server)
             waitText("已连接")
+            waitText("first-ready-output")
             ended.set(true)
             checkNotNull(sockets.poll(2, TimeUnit.SECONDS)).close(1000, "")
             waitText("已结束")
@@ -242,6 +250,14 @@ class TerminalReconnectUiTest {
 
     private fun waitText(value: String) = ui.waitUntil(8000) {
         ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun awaitTerminalPhase(stage: String, value: String, attached: List<String>) {
+        try {
+            waitText(value)
+        } catch (e: Throwable) {
+            throw AssertionError("$stage: expected $value; fixture received open for $attached", e)
+        }
     }
 
     private fun manifest() = MockResponse().setBody("""{"plugins":[{"id":"pi-web.terminal","backendRevision":"r"}]}""")

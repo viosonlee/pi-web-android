@@ -390,6 +390,70 @@ class MobileFlowTest {
         }
     }
 
+    @Test fun scheduledRunOpensOnlyItsServerConfirmedSessionInTheSelectedMachine() {
+        MockWebServer().use { server ->
+            val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val lookups = java.util.concurrent.atomic.AtomicInteger()
+            val target = AtomicReference<ResolvedScheduledConversation>()
+            val sourceTask = """{"id":"job","name":"周期检查","schedule":{"kind":"cron","expression":"0 8 1 * *"},"timezone":"Asia/Tokyo","projectId":"p","workspaceId":"w","paused":false,"archived":false}"""
+            val historicalTask = sourceTask.replace("\"projectId\":\"p\"", "\"projectId\":\"other-p\"")
+                .replace("\"workspaceId\":\"w\"", "\"workspaceId\":\"other-w\"")
+            fun reply(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath
+                    paths.add(path)
+                    return when (path) {
+                        "/api/machines/far/sessions" -> when (request.requestUrl!!.queryParameter("cwd")) {
+                            "/work" -> reply("[]")
+                            "/other" -> {
+                                val cwd = if (lookups.incrementAndGet() == 1) "/work" else "/other"
+                                reply("""[{"id":"session-target","cwd":"$cwd","name":"计划会话","archived":true}]""")
+                            }
+                            else -> reply("{}").setResponseCode(404)
+                        }
+                        "/api/machines/far/pi-web-plugins/manifest.json" ->
+                            reply("""{"plugins":[{"id":"scheduled-tasks","pairedRequestVersion":1,"backendRevision":"r"}]}""")
+                        "/api/machines/far/paired-plugin-backends/scheduled-tasks/overview" -> reply("""{"tasks":[$sourceTask]}""")
+                        "/api/machines/far/paired-plugin-backends/scheduled-tasks/history" -> reply(
+                            """{"executions":[{"id":"e","task":$historicalTask,"sessionId":"session-target","status":"completed","trigger":"scheduled","createdAt":"2026-09-01T00:00:00Z"}],"nextOffset":null}""",
+                        )
+                        "/api/machines/far/projects" -> reply("""[{"id":"p","name":"项目","path":"/work"},{"id":"other-p","name":"项目","path":"/other"}]""")
+                        "/api/machines/far/projects/other-p/workspaces" ->
+                            reply("""{"workspaces":[{"id":"other-w","projectId":"other-p","path":"/other","isMain":true}]}""")
+                        else -> reply("{}").setResponseCode(404)
+                    }
+                }
+            }
+            val gateway = client(server)
+            render {
+                SessionsScreen(gateway, project, workspace, {}, {}, {}, {}, {},
+                    onOpenScheduledConversation = { target.set(it) })
+            }
+            waitText("还没有会话，点下方按钮开始。")
+            ui.onNodeWithContentDescription("工作区选项").performClick()
+            ui.onNodeWithText("定时任务").performClick()
+            waitText("周期检查")
+            ui.onNodeWithText("打开会话").assertDoesNotExist()
+            ui.onNodeWithText("任务历史").performClick()
+            waitText("打开会话")
+            ui.onNodeWithText("打开会话").performClick()
+            waitText("无法打开此运行对应的会话")
+            assertNull(target.get())
+            ui.onNodeWithText("打开会话").assertIsEnabled().performClick()
+            ui.waitUntil(8000) { target.get() != null }
+            val hit = target.get()
+            assertEquals("other-p", hit.project.id)
+            assertEquals("other-w", hit.workspace.id)
+            assertEquals("/other", hit.session.cwd)
+            assertEquals("session-target", hit.session.id)
+            assertTrue(hit.session.archived)
+            assertEquals(2, lookups.get())
+            assertTrue(paths.all { it.startsWith("/api/machines/far/") })
+            render { }
+        }
+    }
+
     @Test fun manageMenuKeepsPluginConfigOnSelectedMachineAndAllowsGateway() {
         MockWebServer().use { server ->
             val patch = LinkedBlockingQueue<JSONObject>()

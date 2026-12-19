@@ -67,4 +67,28 @@ class TaskPluginsTest {
                 java.time.Instant.parse(input.getString("before")))
         }
     }
+
+    @Test fun overviewUsesTheExecutionSnapshotRatherThanTheCurrentTaskTarget() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(manifest))
+            val task = JSONObject("""{"id":"job","name":"job","projectId":"p","workspaceId":"w","timezone":"UTC","archived":false,"paused":false,"schedule":{"kind":"once","at":"2026-09-01T00:00:00Z"}}""")
+            val run = JSONObject("""{"status":"completed","trigger":"scheduled","createdAt":"2026-09-01T00:00:00Z","sessionId":"chat"}""")
+                .put("task", JSONObject().put("id", "job").put("projectId", "old-project").put("workspaceId", "old-workspace"))
+            val response = JSONObject().put("tasks", org.json.JSONArray().put(task.put("latestExecution", run)))
+            server.enqueue(MockResponse().setBody(response.toString()))
+            val item = client(server).schedule(workspace, ScheduleFilter(), SchedulePage()).first.single()
+            assertEquals(ScheduledConversationRef("far", "old-project", "old-workspace", "chat"), item.conversation)
+            run.put("task", JSONObject().put("id", "other-job").put("projectId", "old-project").put("workspaceId", "old-workspace"))
+            server.enqueue(MockResponse().setBody(manifest))
+            server.enqueue(MockResponse().setBody(response.toString()))
+            assertNull(client(server).schedule(workspace, ScheduleFilter(), SchedulePage()).first.single().conversation)
+        }
+    }
+
+    @Test fun aReferenceFromAnotherMachineDoesNotPerformAnyLookup() = runBlocking {
+        MockWebServer().use { server ->
+            assertNull(client(server).resolveScheduledConversation(ScheduledConversationRef("local", "p", "w", "s")))
+            assertEquals(0, server.requestCount)
+        }
+    }
 }

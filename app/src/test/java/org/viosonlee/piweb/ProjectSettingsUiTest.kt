@@ -6,8 +6,10 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -215,7 +217,8 @@ class ProjectSettingsUiTest {
 
     @Test fun remoteTrustFailureDoesNotChangeValueAndRemovalOutputUsesExecutionWorkspace() {
         MockWebServer().use { server ->
-            val changes = mutableListOf<Boolean>()
+            val changes = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+            val trustRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
             val requests = java.util.concurrent.LinkedBlockingQueue<String>()
             val run = """{"id":"r","createdAt":"2026-04-03","projectId":"p","workspaceId":"main","terminalId":"t","status":"failed","origin":"core","metadata":{"pi.operation":"workspace.delete","target.workspaceId":"child","target.workspacePath":"/tree"}}"""
             server.dispatcher = object : Dispatcher() {
@@ -227,7 +230,9 @@ class ProjectSettingsUiTest {
                         !path.startsWith("/api/machines/pi/") -> MockResponse().setResponseCode(404)
                         path.endsWith("/projects") -> reply("""[{"id":"p","name":"项目","path":"/repo"}]""")
                         path.endsWith("/p/workspaces") -> reply("""{"workspaces":[{"id":"main","projectId":"p","path":"/repo","isMain":true},{"id":"child","projectId":"p","path":"/tree","isMain":false}]}""")
-                        path.endsWith("/p/workspaces/child/trust") -> {
+                        path.endsWith("/trust") -> {
+                            trustRequests.add(path)
+                            if (!path.endsWith("/p/workspaces/child/trust")) return MockResponse().setResponseCode(404)
                             if (request.method == "PUT") {
                                 changes.add(JSONObject(request.body.readUtf8()).getBoolean("trusted"))
                                 if (changes.size == 1) return MockResponse().setResponseCode(403)
@@ -252,13 +257,21 @@ class ProjectSettingsUiTest {
                 ProjectsScreen(gateway, client, "服务", {}, {}, { _, _ -> }, {})
             } } } }
             await("查看输出")
-            ui.onAllNodesWithText("信任")[1].performClick()
-            await("信任工作区")
+            ui.onNodeWithContentDescription("管理工作区信任：/tree").performClick()
+            await("工作区信任")
+            try {
+                await("未信任")
+                awaitEnabled("信任工作区")
+            } catch (e: Throwable) {
+                val loadError = ui.onAllNodesWithText("无法确认信任状态，请重新读取").fetchSemanticsNodes().isNotEmpty()
+                throw AssertionError("Expected read-only untrusted state; requests: $trustRequests; load error: $loadError", e)
+            }
+            assertEquals(listOf("/api/machines/pi/projects/p/workspaces/child/trust"), trustRequests)
             ui.onNodeWithText("信任工作区").performClick()
             await("重新读取")
             ui.onNodeWithText("未信任").assertExists()
             ui.onNodeWithText("重新读取").performClick()
-            await("信任工作区")
+            awaitEnabled("信任工作区")
             ui.onNodeWithText("信任工作区").performClick()
             await("撤销信任")
             ui.onNodeWithText("撤销信任").performClick()
@@ -271,6 +284,9 @@ class ProjectSettingsUiTest {
             ui.runOnUiThread { ui.activity.setContent {} }
         }
     }
+
+    private fun awaitEnabled(label: String) =
+        ui.waitUntil(10000) { ui.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
 
     private fun await(label: String) =
         ui.waitUntil(10000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }

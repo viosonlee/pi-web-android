@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.viosonlee.piweb.api.*
@@ -99,7 +100,12 @@ internal fun WorkspaceTasksPanel(client: PiWebClient, workspace: Workspace, clos
 }
 
 @Composable
-internal fun SchedulePanel(client: PiWebClient, w: Workspace, close: () -> Unit) {
+internal fun SchedulePanel(
+    client: PiWebClient,
+    w: Workspace,
+    onOpenConversation: ((ResolvedScheduledConversation) -> Unit)? = null,
+    close: () -> Unit,
+) {
     var filter by remember { mutableStateOf(ScheduleFilter()) }
     var page by remember { mutableStateOf(SchedulePage()) }
     var revision by remember { mutableIntStateOf(0) }
@@ -109,7 +115,40 @@ internal fun SchedulePanel(client: PiWebClient, w: Workspace, close: () -> Unit)
     var error by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<ScheduleItem?>(null) }
     var edit by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(false) }
+    var navigationError by remember { mutableStateOf<String?>(null) }
+    val navigation = remember(client, w.id, w.projectId) { UiRequestEpoch() }
+    val latestOpenConversation by rememberUpdatedState(onOpenConversation)
+    val scope = rememberCoroutineScope()
+    fun invalidateNavigation() {
+        navigation.advance()
+        opening = false
+        navigationError = null
+    }
+    fun openConversation(ref: ScheduledConversationRef) {
+        if (opening || busy) return
+        val request = navigation.advance()
+        opening = true
+        navigationError = null
+        scope.launch {
+            try {
+                val hit = client.resolveScheduledConversation(ref)
+                ensureActive()
+                if (navigation.current(request)) {
+                    if (hit == null) navigationError = "无法打开此运行对应的会话"
+                    else latestOpenConversation?.invoke(hit)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (navigation.current(request)) navigationError = "无法打开此运行对应的会话"
+            } finally {
+                if (navigation.current(request)) opening = false
+            }
+        }
+    }
     val back = {
+        invalidateNavigation()
         if (filter.history) {
             filter = ScheduleFilter(scope = filter.scope)
             page = SchedulePage()
@@ -133,18 +172,25 @@ internal fun SchedulePanel(client: PiWebClient, w: Workspace, close: () -> Unit)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         MobileHeader(if (filter.history) "运行历史" else "定时任务", filter.task ?: filter.scope, back) {
-            ReloadButton(!busy) { page = SchedulePage(); revision++ }
+            ReloadButton(!busy) { invalidateNavigation(); page = SchedulePage(); revision++ }
         }
         Row {
-            TextButton(onClick = { edit = true }) { Text("筛选") }
-            if (!filter.history) TextButton(onClick = { filter = filter.copy(history = true) }) { Text("全部运行历史") }
+            TextButton(onClick = { invalidateNavigation(); edit = true }) { Text("筛选") }
+            if (!filter.history) TextButton(onClick = {
+                invalidateNavigation()
+                filter = filter.copy(history = true)
+                page = SchedulePage()
+            }) { Text("全部运行历史") }
             if (page.offset > 0) TextButton(enabled = !busy, onClick = {
+                invalidateNavigation()
                 page = page.copy(offset = (page.offset - 20).coerceAtLeast(0))
             }) { Text("上一页") }
-            next?.let { cursor -> TextButton(onClick = { page = cursor }) { Text("下一页") } }
+            next?.let { cursor -> TextButton(onClick = { invalidateNavigation(); page = cursor }) { Text("下一页") } }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        navigationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (opening) Text("正在打开会话…")
         if (!busy && error == null && data.isEmpty()) Text("没有符合条件的记录")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(data) { row ->
@@ -153,11 +199,17 @@ internal fun SchedulePanel(client: PiWebClient, w: Workspace, close: () -> Unit)
                         SingleTitle(row.title)
                         SelectionContainer { Text(row.description) }
                         Row {
-                            TextButton(onClick = { detail = row }) { Text("查看提示词") }
+                            TextButton(onClick = { invalidateNavigation(); detail = row }) { Text("查看提示词") }
                             if (!filter.history) TextButton(onClick = {
+                                invalidateNavigation()
                                 filter = filter.copy(history = true, task = row.id)
                                 page = SchedulePage()
                             }) { Text("任务历史") }
+                        }
+                        row.conversation?.takeIf { onOpenConversation != null }?.let { ref ->
+                            TextButton(enabled = !busy && !opening, onClick = { openConversation(ref) }) {
+                                Text("打开会话")
+                            }
                         }
                     }
                 }
@@ -183,7 +235,12 @@ internal fun SchedulePanel(client: PiWebClient, w: Workspace, close: () -> Unit)
                     }
                 }
             }
-        }, confirmButton = { TextButton(onClick = { edit = false; page = SchedulePage(); filter = draft }) { Text("应用") } },
+        }, confirmButton = { TextButton(onClick = {
+            invalidateNavigation()
+            edit = false
+            page = SchedulePage()
+            filter = draft
+        }) { Text("应用") } },
             dismissButton = { TextButton(onClick = { edit = false }) { Text("取消") } })
     }
     detail?.let { row ->

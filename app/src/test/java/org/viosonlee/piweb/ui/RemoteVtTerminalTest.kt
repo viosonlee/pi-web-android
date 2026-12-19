@@ -78,5 +78,17 @@ class RemoteVtTerminalTest {
         assertEquals("中😀e\u0301  tail", terminal.copyText())
     }
 
+    @Test fun firstOutputSurvivesTheFirstRealViewportResizeInBothOrders() {
+        val measured = TerminalGeometry(42, 18)
+        val beforeResize = RemoteVtTerminal(TerminalGeometry.Unmeasured) {}
+        val afterResize = RemoteVtTerminal(TerminalGeometry.Unmeasured) {}
+        beforeResize.live("origin-output")
+        beforeResize.resize(measured)
+        afterResize.resize(measured)
+        afterResize.live("origin-output")
+        assertEquals("origin-output", beforeResize.visibleText())
+        assertEquals(beforeResize.visibleText(), afterResize.visibleText())
+    }
+
     private fun RemoteVtTerminal.live(text: String) = append(TerminalOutputFrame.Live(text), connected = true)
 }

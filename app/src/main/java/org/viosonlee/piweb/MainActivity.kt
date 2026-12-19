@@ -54,6 +54,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -326,6 +328,11 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
             onOpenGit = { screen = Screen.Git(current.project, current.workspace) },
+            onOpenScheduledConversation = { hit ->
+                if (machineId == client.defaultMachineId && screen == current) {
+                    screen = Screen.Chat(hit.session, hit.project, hit.workspace)
+                }
+            },
         )
         is Screen.Chat -> androidx.compose.runtime.key(client, current.session.cwd, current.session.id) {
             val watch = remember(current.session.id, client) {
@@ -725,7 +732,12 @@ internal fun ProjectsScreen(
                                         SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                                     }
-                                    TextButton(onClick = { trust = workspace }) { Text("信任") }
+                                    TextButton(
+                                        onClick = { trust = workspace },
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "管理工作区信任：${workspace.path}"
+                                        },
+                                    ) { Text("信任") }
                                     workspace.removal?.takeUnless { runs[group.project.id to workspace.id]?.pending == true }?.let { offer ->
                                         TextButton(onClick = { removalOffer = offer }) { Text("移除") }
                                     }

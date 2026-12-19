@@ -89,7 +89,43 @@ internal data class ScheduleFilter(
     val from: String = "", val through: String = "", val status: String = "",
 )
 internal data class SchedulePage(val offset: Int = 0, val snapshot: Long? = null)
-internal data class ScheduleItem(val id: String, val title: String, val description: String)
+internal data class ScheduledConversationRef(
+    val machineId: String,
+    val projectId: String,
+    val workspaceId: String,
+    val sessionId: String,
+)
+internal data class ResolvedScheduledConversation(
+    val project: Project, val workspace: Workspace, val session: SessionInfo,
+)
+internal data class ScheduleItem(
+    val id: String, val title: String, val description: String, val conversation: ScheduledConversationRef? = null,
+)
+
+internal suspend fun PiWebClient.resolveScheduledConversation(ref: ScheduledConversationRef): ResolvedScheduledConversation? {
+    if (ref.machineId != defaultMachineId ||
+        listOf(ref.projectId, ref.workspaceId, ref.sessionId).any(String::isBlank)) return null
+    val project = projects().singleOrNull { it.id == ref.projectId } ?: return null
+    val workspace = workspaces(project.id, requireIdentity = true).singleOrNull {
+        it.id == ref.workspaceId && it.projectId == project.id && it.path.isNotBlank()
+    } ?: return null
+    val session = sessions(workspace.path).singleOrNull {
+        it.id == ref.sessionId && it.cwd == workspace.path
+    } ?: return null
+    return ResolvedScheduledConversation(project, workspace, session)
+}
+
+private fun scheduledConversation(machineId: String, taskId: String, run: JSONObject?): ScheduledConversationRef? {
+    fun JSONObject.nonBlankString(field: String) = (opt(field) as? String)?.takeIf(String::isNotBlank)
+    val execution = run ?: return null
+    val sessionId = execution.nonBlankString("sessionId") ?: return null
+    // Both overview and history use the immutable target stored in the execution.
+    val task = execution.optJSONObject("task") ?: return null
+    if (task.nonBlankString("id") != taskId) return null
+    val project = task.nonBlankString("projectId") ?: return null
+    val workspace = task.nonBlankString("workspaceId") ?: return null
+    return ScheduledConversationRef(machineId, project, workspace, sessionId)
+}
 
 internal suspend fun PiWebClient.schedule(w: Workspace, filter: ScheduleFilter, page: SchedulePage):
     Pair<List<ScheduleItem>, SchedulePage?> {
@@ -124,13 +160,13 @@ internal suspend fun PiWebClient.schedule(w: Workspace, filter: ScheduleFilter, 
             "cron" -> schedule.getString("expression")
             else -> throw PiWebException("无法识别计划类型")
         }
+        val run = if (filter.history) row else task.optJSONObject("latestExecution")
         val summary = buildList {
             add("$project / $workspace")
             add("$whenText · ${task.getString("timezone")}")
             if (task.getBoolean("archived")) add("已归档")
             else if (task.getBoolean("paused")) add("暂停中")
             else if (!filter.history && !task.isNull("nextDue")) add("下一次 · ${task.getString("nextDue")}")
-            val run = if (filter.history) row else task.optJSONObject("latestExecution")
             if (run != null) {
                 add("${run.getString("status")} · ${run.getString("trigger")} · ${run.getString("createdAt")}")
                 (run.opt("dispatchError") as? String)?.let { add(it) }
@@ -140,7 +176,8 @@ internal suspend fun PiWebClient.schedule(w: Workspace, filter: ScheduleFilter, 
             (task.opt("model") as? String)?.let { add(it) }
             (task.opt("thinkingLevel") as? String)?.let { add(it) }
         }
-        ScheduleItem(row.getString("id"), task.getString("name"), summary.joinToString("\n"))
+        ScheduleItem(row.getString("id"), task.getString("name"), summary.joinToString("\n"),
+            scheduledConversation(defaultMachineId, task.getString("id"), run))
     }
     val next = if (!filter.history || result.isNull("nextOffset")) null else {
         val offset = result.getInt("nextOffset")
