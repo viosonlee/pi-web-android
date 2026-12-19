@@ -1,7 +1,13 @@
 package org.viosonlee.piweb.api
 
-import org.json.JSONObject
+import java.io.IOException
+import java.io.InputStream
 import java.net.URLEncoder
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
+import org.json.JSONObject
 
 /**
  * ワークスペースのファイル操作 API。
@@ -147,6 +153,58 @@ suspend fun PiWebClient.writeFile(
         "${workspacePrefix(projectId, workspaceId, machineId)}/file?$params",
         textBody = content,
     )
+}
+
+/** 上流と同じ単一 PUT。ファイルの置換や削除済みフォルダーの再作成はしない。 */
+internal suspend fun PiWebClient.uploadWorkspaceFile(
+    projectId: String,
+    workspaceId: String,
+    directory: String,
+    fileName: String,
+    size: Long?,
+    open: () -> InputStream,
+    onProgress: (WorkspaceUploadProgress) -> Unit,
+): String {
+    val path = uploadDestination(directory, fileName)
+    val body = WorkspaceUploadBody(size, open, onProgress)
+    val call = newAuthenticatedCall(binaryUploadRoute(defaultMachineId, projectId, workspaceId, path), "PUT", body)
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            call.cancel()
+            body.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) {
+                            val detail = runCatching {
+                                JSONObject(it.peekBody(4096).string()).optString("error")
+                            }.getOrDefault("")
+                            throw PiWebException(
+                                when {
+                                    it.code == 400 && detail.contains("File already exists", ignoreCase = true) ->
+                                        "同名文件已存在，未覆盖。请更换文件名。"
+                                    it.code == 413 -> "文件超过服务器允许的上传大小"
+                                    it.code == 401 || it.code == 403 -> "没有上传权限，请确认服务器认证"
+                                    else -> "上传失败（HTTP ${it.code}）" + if (detail.isBlank()) "" else "：$detail"
+                                },
+                            )
+                        }
+                        val reply = JSONObject(it.body?.string().orEmpty())
+                        val savedPath = reply.getString("path")
+                        check(reply.getBoolean("created")) { "服务器未确认新文件，刷新目录确认结果" }
+                        savedPath
+                    }
+                }
+                continuation.resumeWith(result)
+            }
+        })
+    }
 }
 
 /**

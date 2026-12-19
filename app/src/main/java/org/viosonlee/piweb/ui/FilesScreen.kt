@@ -173,12 +173,20 @@ fun FilesScreen(
         return
     }
 
+    val upload = key(client, project.id, workspace.id) {
+        workspaceUploadControl(client, project.id, workspace.id) { reloadKey++ }
+    }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(project.name, "/$currentPath", ::back) {
             ReloadButton { abandonOpen(); reloadKey++ }
             MoreActions("新建") { close ->
                 DropdownMenuItem(text = { Text("新建文件") }, onClick = { close(); dialog = FileDialog.NewFile })
                 DropdownMenuItem(text = { Text("新建文件夹") }, onClick = { close(); dialog = FileDialog.NewFolder })
+                DropdownMenuItem(
+                    text = { Text("上传文件") },
+                    enabled = upload.enabled,
+                    onClick = { close(); abandonOpen(); upload.choose(currentPath) },
+                )
             }
         }
         // パンくず
@@ -195,6 +203,7 @@ fun FilesScreen(
                 ) { Text(segment) }
             }
         }
+        upload.notice?.let { Text(it, fontSize = 13.sp) }
         error?.let {
             Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }

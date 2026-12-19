@@ -1,0 +1,103 @@
+package org.viosonlee.piweb.api
+
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WorkspaceBinaryUploadTest {
+    @Test
+    fun opaqueBytesGoToRemoteWorkspaceWithoutOverwriteOrCreatingDirectories() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"path":"folder/file +.json","created":true}"""))
+            val client = gateway(server).forMachine("remote 1")
+            val input = byteArrayOf(0, 13, 10, -1, -8, 39)
+            val sent = mutableListOf<WorkspaceUploadProgress>()
+
+            val saved = client.uploadWorkspaceFile(
+                "p/1", "w 2", "folder", "file +.json", input.size.toLong(),
+                { ByteArrayInputStream(input) }, { sent += it },
+            )
+
+            val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("folder/file +.json", saved)
+            assertEquals("PUT", request.method)
+            assertEquals(
+                "/api/machines/remote%201/projects/p%2F1/workspaces/w%202/file" +
+                    "?path=folder%2Ffile%20%2B.json&createDirs=false&overwrite=false",
+                request.path,
+            )
+            assertEquals("application/octet-stream", request.getHeader("Content-Type"))
+            assertEquals("pi_auth=example", request.getHeader("Cookie"))
+            assertArrayEquals(input, request.body.readByteArray())
+            assertEquals(WorkspaceUploadProgress(0, 6), sent.first())
+            assertEquals(WorkspaceUploadProgress(6, 6), sent.last())
+        }
+    }
+
+    @Test
+    fun conflictsAreReportedWithoutRetryingAnOverwrite() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"File already exists: old.bin"}"""))
+            val client = gateway(server)
+            val result = runCatching {
+                client.uploadWorkspaceFile("p", "w", "", "old.bin", null, { ByteArrayInputStream(byteArrayOf(1)) }, {})
+            }
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("未覆盖"))
+            assertEquals(1, server.requestCount)
+            assertEquals("false", server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.queryParameter("overwrite"))
+        }
+    }
+
+    @Test
+    fun cancellationClosesAnActiveChosenStream() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val entered = CountDownLatch(1)
+            val closed = CountDownLatch(1)
+            val source = object : InputStream() {
+                override fun read(): Int {
+                    entered.countDown()
+                    return if (closed.await(8, TimeUnit.SECONDS)) -1 else error("read never cancelled")
+                }
+                override fun close() { closed.countDown() }
+            }
+            val job = launch {
+                gateway(server).uploadWorkspaceFile("p", "w", "", "pending.bin", null, { source }, {})
+            }
+            try {
+                assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+                job.cancelAndJoin()
+                assertTrue(withContext(Dispatchers.IO) { closed.await(5, TimeUnit.SECONDS) })
+                assertTrue(job.isCancelled)
+            } finally {
+                if (!job.isCompleted) job.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test
+    fun fileNamesCannotEscapeTheChosenDirectory() {
+        assertEquals("reports/file.bin", uploadDestination("reports", "file.bin"))
+        assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports", "../file.bin") }
+        assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports", "a\\b") }
+        assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports/../other", "file.bin") }
+    }
+
+    private fun gateway(server: MockWebServer) =
+        PiWebClient(ServerProfile("gateway", server.url("/").toString(), "pi_auth=example"))
+
+}

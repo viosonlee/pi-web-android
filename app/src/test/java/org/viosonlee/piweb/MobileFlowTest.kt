@@ -56,18 +56,52 @@ class MobileFlowTest {
     @Test fun archiveRestoreAndConfirmOnlyOneDeletion() {
         MockWebServer().use { server ->
             val row = "第一行 " + "非常长的会话标题".repeat(8)
-            server.enqueue(MockResponse().setBody("""[{"id":"s","cwd":"/work","name":"${row.replace(" ", "\\n")}"}]"""))
-            server.enqueue(MockResponse().setBody("""{"archived":true}"""))
-            server.enqueue(MockResponse().setBody("""{"restored":true}"""))
-            server.enqueue(MockResponse().setBody("""{"archived":true}"""))
-            server.enqueue(MockResponse().setBody("""{"deleted":true,"deletedSessionIds":["s"],"failures":[]}"""))
+            val archived = AtomicReference<Boolean?>(false)
+            val writes = LinkedBlockingQueue<Pair<String, JSONObject>>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = requireNotNull(request.requestUrl)
+                    val path = url.encodedPath
+                    return when {
+                        request.method == "GET" && path == "/api/machines/far/sessions" -> {
+                            val state = archived.get()
+                            val body = if (state == null) "[]" else org.json.JSONArray().put(JSONObject()
+                                .put("id", "s").put("cwd", "/work").put("persisted", true)
+                                .put("name", row.replaceFirst(' ', '\n')).put("archived", state)).toString()
+                            MockResponse().setBody(body)
+                        }
+                        request.method == "GET" && path.endsWith("/session-pins") ->
+                            MockResponse().setBody("""{"ids":[],"revision":0}""")
+                        request.method == "GET" && path.endsWith("/sessions/unread") ->
+                            MockResponse().setBody("""{"catalogId":"test","catalogRevision":0,"sessions":[]}""")
+                        request.method == "POST" && path.endsWith("/bulk/archive") -> {
+                            writes.add("archive" to JSONObject(request.body.readUtf8()))
+                            archived.set(true)
+                            MockResponse().setBody("""{"archived":true,"archivedSessionIds":["s"],"failures":[],"generatedAt":"now"}""")
+                        }
+                        request.method == "POST" && path.endsWith("/s/restore") -> {
+                            writes.add("restore" to JSONObject(request.body.readUtf8()))
+                            archived.set(false)
+                            MockResponse().setBody("""{"restored":true}""")
+                        }
+                        request.method == "POST" && path.endsWith("/bulk/delete-archived") -> {
+                            writes.add("delete" to JSONObject(request.body.readUtf8()))
+                            archived.set(null)
+                            MockResponse().setBody("""{"deleted":true,"deletedSessionIds":["s"],"failures":[],"generatedAt":"now"}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
             val gateway = client(server)
             render { SessionsScreen(gateway, project, workspace, {}, {}, {}, {}, {}) }
-            waitText(row)
+            // Initial list rows can appear before the parallel pin/unread reads finish.
+            val enabledRow = hasText(row) and hasClickAction() and isEnabled()
+            ui.waitUntil(5000) { ui.onAllNodes(enabledRow).fetchSemanticsNodes().size == 1 }
             assertOneLine(title)
             assertOneLine(row)
-            ui.onNodeWithText(row).performTouchInput { longClick() }
-            ui.mainClock.advanceTimeBy(300)
+            ui.onNode(enabledRow).performTouchInput { longClick() }
+            waitText("归档会话")
             ui.onNodeWithText("归档会话").performClick()
             waitText("还没有会话，点下方按钮开始。")
             ui.onNodeWithText("已归档").performClick()
@@ -75,25 +109,67 @@ class MobileFlowTest {
             ui.onNodeWithText("恢复会话").performClick()
             waitText("暂无已归档会话")
             ui.onNodeWithText("会话").performClick()
-            ui.onNodeWithContentDescription("会话操作").performClick()
-            ui.onNodeWithText("归档会话").performClick()
+            ui.onNodeWithText("批量选择").performClick()
+            ui.onNodeWithText("全选").performClick()
+            ui.onNodeWithText("归档（1）").performClick()
             waitText("还没有会话，点下方按钮开始。")
             ui.onNodeWithText("已归档").performClick()
             ui.onNodeWithContentDescription("会话操作").performClick()
             ui.onNodeWithText("永久删除").performClick()
             ui.onNodeWithText("取消").performClick()
-            assertEquals(4, server.requestCount)
+            assertEquals(listOf("archive", "restore", "archive"), writes.map { it.first })
+            assertEquals(true, archived.get())
             ui.onNodeWithContentDescription("会话操作").performClick()
             ui.onNodeWithText("永久删除").performClick()
             ui.onNodeWithText("确认删除").performClick()
             waitText("暂无已归档会话")
-            val requests = List(5) { server.takeRequest() }
-            assertEquals(listOf("s/archive", "s/restore", "s/archive", "bulk/delete-archived"),
-                requests.drop(1).map { it.path!!.removePrefix("/api/machines/far/sessions/") })
-            val refs = JSONObject(requests.last().body.readUtf8()).getJSONArray("sessions")
+            assertEquals(listOf("archive", "restore", "archive", "delete"), writes.map { it.first })
+            val refs = writes.last().second.getJSONArray("sessions")
             assertEquals(1, refs.length())
             assertEquals("s", refs.getJSONObject(0).getString("id"))
             assertEquals("/work", refs.getJSONObject(0).getString("cwd"))
+        }
+    }
+
+    @Test fun renamePreservesUserInputOnFailureAndUpdatesOnlyAfterAcknowledgement() {
+        MockWebServer().use { server ->
+            val names = LinkedBlockingQueue<String>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl!!.encodedPath) {
+                    "/api/machines/far/sessions" ->
+                        MockResponse().setBody("""[{"id":"s","cwd":"/work","name":"旧名称","persisted":true}]""")
+                    "/api/machines/far/navigation/projects/p/workspaces/w/session-pins" ->
+                        MockResponse().setBody("""{"ids":[],"revision":0}""")
+                    "/api/machines/far/sessions/unread" ->
+                        MockResponse().setBody("""{"catalogId":"test","catalogRevision":0,"sessions":[]}""")
+                    "/api/machines/far/sessions/s/name" -> {
+                        val body = JSONObject(request.body.readUtf8())
+                        if (request.method != "POST" || body.optString("cwd") != "/work") {
+                            MockResponse().setResponseCode(400)
+                        } else {
+                            names.add(body.getString("name"))
+                            MockResponse().setBody(JSONObject().put("accepted", names.size > 1).toString())
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val gateway = client(server)
+            render { SessionsScreen(gateway, project, workspace, {}, {}, {}, {}, {}) }
+            waitText("旧名称")
+            ui.onNodeWithContentDescription("会话操作").performClick()
+            ui.onNodeWithText("重命名").performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement(" 新名称 ")
+            ui.onNodeWithText("保存").performClick()
+            waitText("服务器未确认会话改名")
+            ui.onNodeWithText("旧名称").assertExists()
+            ui.onNodeWithText(" 新名称 ").assertExists()
+            assertEquals(listOf("新名称"), names.toList())
+            ui.onNodeWithText("保存").performClick()
+            waitText("会话已重命名")
+            ui.onNodeWithText("新名称").assertExists()
+            ui.onNodeWithText("旧名称").assertDoesNotExist()
+            assertEquals(listOf("新名称", "新名称"), names.toList())
         }
     }
 

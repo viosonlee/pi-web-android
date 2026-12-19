@@ -5,10 +5,12 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -44,6 +46,9 @@ class PiWebClient private constructor(
         if (profile.cookie.isNotBlank()) builder.header("Cookie", profile.cookie)
         return builder
     }
+
+    internal fun newAuthenticatedCall(path: String, method: String, body: RequestBody): Call =
+        http.newCall(requestBuilder(path).method(method, body).build())
 
     /** Raw authenticated request for feature modules; path is relative to the base URL. */
     suspend fun rawRequest(
@@ -208,7 +213,7 @@ class PiWebClient private constructor(
         return parseSessionInfo(JSONObject(postJson("${machineApiPath(machineId)}/sessions", body)))
     }
 
-    suspend fun transcriptSnapshot(
+    internal suspend fun transcriptSnapshot(
         session: SessionInfo,
         limit: Int = 100,
         machineId: String = defaultMachineId,
@@ -218,18 +223,26 @@ class PiWebClient private constructor(
         val root = JSONObject(getJson(path))
         val page = root.getJSONObject("page")
         val messagesArray = page.optJSONArray("messages") ?: JSONArray()
-        val messages = (0 until messagesArray.length()).mapNotNull { i ->
-            messagesArray.optJSONObject(i)?.takeIf(::isVisible)?.let(::parseMessage)
-        }
         val partial = root.optJSONObject("partial")?.let { parseMessage(it) }
         return TranscriptSnapshot(
-            messages = messages,
-            total = page.optInt("total", messages.size),
+            page = parseTranscriptHistoryPage(page),
             status = parseStatus(root.optJSONObject("status")),
             seq = root.optLong("seq", 0),
             partial = partial,
             ask = pendingTranscriptAsk(messagesArray),
         )
+    }
+
+    internal suspend fun earlierTranscript(
+        session: SessionInfo,
+        before: Int,
+        limit: Int = 100,
+    ): TranscriptHistoryPage {
+        require(before > 0 && limit > 0)
+        val cwd = if (session.cwd.isBlank()) "" else "cwd=${enc(session.cwd)}&"
+        val path = "${machineSessionPath(defaultMachineId, session.id)}/messages" +
+            "?${cwd}limit=$limit&before=$before&media=reference"
+        return parseTranscriptHistoryPage(JSONObject(getJson(path)), requireCursor = true)
     }
 
     suspend fun prompt(

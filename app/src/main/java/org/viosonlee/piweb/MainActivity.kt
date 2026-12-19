@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -82,7 +83,12 @@ import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.api.SessionStatus
 import org.viosonlee.piweb.api.SessionTreeSnapshot
 import org.viosonlee.piweb.api.SlashCommandInfo
+import org.viosonlee.piweb.api.TranscriptHistoryPage
 import org.viosonlee.piweb.api.Workspace
+import org.viosonlee.piweb.api.mergeFreshTail
+import org.viosonlee.piweb.api.prependEarlier
+import org.viosonlee.piweb.ui.TranscriptViewport
+import org.viosonlee.piweb.ui.restoreTranscriptRow
 import org.viosonlee.piweb.api.chatAnswerDialog
 import org.viosonlee.piweb.api.chatCancelAsk
 import org.viosonlee.piweb.api.chatCancelDialog
@@ -510,8 +516,14 @@ private fun SettingsScreen(
     }
 }
 
+private data class ProjectWorkspaces(
+    val project: Project,
+    val workspaces: List<Workspace>,
+    val error: String? = null,
+)
+
 @Composable
-private fun ProjectsScreen(
+internal fun ProjectsScreen(
     gateway: PiWebClient,
     client: PiWebClient,
     serverName: String,
@@ -527,7 +539,7 @@ private fun ProjectsScreen(
     val selectedId by rememberUpdatedState(client.defaultMachineId)
     var loading by remember(client, reloadKey) { mutableStateOf(true) }
     var error by remember(client, reloadKey) { mutableStateOf<String?>(null) }
-    var rows by remember(client, reloadKey) { mutableStateOf<List<Pair<Project, Workspace>>>(emptyList()) }
+    var groups by remember(client, reloadKey) { mutableStateOf<List<ProjectWorkspaces>>(emptyList()) }
 
     LaunchedEffect(gateway, reloadKey) {
         machineError = false
@@ -545,7 +557,7 @@ private fun ProjectsScreen(
         }
     }
     LaunchedEffect(client, reloadKey) {
-        val loaded = mutableListOf<Pair<Project, Workspace>>()
+        val loaded = mutableListOf<ProjectWorkspaces>()
         try {
             for (project in client.projects()) {
                 val workspaces = try {
@@ -553,13 +565,13 @@ private fun ProjectsScreen(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    error = "无法读取 ${project.name} 的工作区：${e.message}"
+                    loaded += ProjectWorkspaces(project, emptyList(), e.message ?: "读取失败")
                     continue
                 }
-                workspaces.forEach { loaded += project to it }
+                loaded += ProjectWorkspaces(project, workspaces)
             }
             ensureActive()
-            rows = loaded
+            groups = loaded
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -604,18 +616,42 @@ private fun ProjectsScreen(
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            rows.isEmpty() && error == null -> Text("这台机器没有项目或工作区。")
-            rows.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(rows) { (project, workspace) ->
+            groups.isEmpty() && error == null -> Text("这台机器没有项目。")
+            groups.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(groups, key = { it.project.id }) { group ->
                     Card(
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable { onOpenWorkspace(project, workspace) },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.padding(14.dp)) {
-                            SingleTitle(if (workspace.isMain) project.name else "${project.name} / ${workspace.label}")
-                            SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                        Column(Modifier.padding(vertical = 10.dp)) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                                SingleTitle(group.project.name, style = MaterialTheme.typography.titleMedium)
+                                SingleTitle(group.project.path, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                                Text("工作区", style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(top = 8.dp))
+                                group.error?.let {
+                                    Text("无法读取工作区：$it", color = MaterialTheme.colorScheme.error)
+                                }
+                                if (group.error == null && group.workspaces.isEmpty()) {
+                                    Text("此项目暂无工作区。", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                            group.workspaces.forEach { workspace ->
+                                HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { onOpenWorkspace(group.project, workspace) }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    val name = workspace.label.ifBlank {
+                                        if (workspace.isMain) "主工作区" else workspace.path.substringAfterLast('/')
+                                    }
+                                    SingleTitle(if (workspace.isMain && name != "主工作区") "$name · 主工作区" else name)
+                                    SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                                }
+                            }
                         }
                     }
                 }
@@ -654,8 +690,65 @@ internal fun ChatScreen(
     var treeBusy by remember(client, session.id) { mutableStateOf(false) }
     var treeError by remember(client, session.id) { mutableStateOf<String?>(null) }
     var branchEpoch by remember(client, session.id) { mutableStateOf(0) }
+    var history by remember(client, session.id) { mutableStateOf<TranscriptHistoryPage?>(null) }
+    var historyReady by remember(client, session.id) { mutableStateOf(false) }
+    var historyBusy by remember(client, session.id) { mutableStateOf(false) }
+    var historyError by remember(client, session.id) { mutableStateOf<String?>(null) }
+    var earlierJob by remember(client, session.id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val historyRequests = remember(client, session.id) { UiRequestEpoch() }
+    var tailScroll by remember(client, session.id) { mutableStateOf(0) }
+    fun historyHeaderCount() = if ((history?.start ?: 0) > 0) 1 else 0
+
+    fun viewport(): TranscriptViewport? {
+        val header = historyHeaderCount()
+        val row = listState.layoutInfo.visibleItemsInfo.firstOrNull {
+            it.index in header until header + messages.size
+        } ?: return null
+        return TranscriptViewport(row.index - header, -row.offset)
+    }
+
+    fun invalidateEarlierReads() {
+        historyRequests.advance()
+        earlierJob?.cancel()
+        earlierJob = null
+        historyBusy = false
+        historyError = null
+    }
+
+    fun loadEarlier() {
+        val before = history ?: return
+        if (before.start <= 0 || historyBusy || !historyReady) return
+        val request = historyRequests.advance()
+        historyBusy = true
+        historyError = null
+        earlierJob = scope.launch {
+            try {
+                val page = client.earlierTranscript(session, before.start)
+                if (!historyRequests.current(request)) return@launch
+                val merged = before.prependEarlier(page) ?: throw IllegalStateException("历史范围已变化，请重试")
+                val view = viewport()
+                val added = page.messages
+                history = merged
+                messages.addAll(0, added)
+                // 表示されていた行とピクセルオフセットを保ち、先頭の追加で飛ばさない。
+                view?.let { listState.requestScrollToItem(it.afterPrepend(added.size, historyHeaderCount()), it.scrollOffset) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (historyRequests.current(request)) historyError = e.message ?: "无法加载较早的消息"
+            } finally {
+                if (historyRequests.current(request)) {
+                    earlierJob = null
+                    historyBusy = false
+                }
+            }
+        }
+    }
 
     fun refreshBranch() {
+        invalidateEarlierReads()
+        history = null
+        historyReady = false
         messages.clear()
         askRequest = null
         status = status.copy(pendingDialogs = emptyList())
@@ -762,6 +855,9 @@ internal fun ChatScreen(
     }
 
     fun applyEvent(event: JSONObject) {
+        val wasAtEnd = !listState.canScrollForward && !listState.isScrollInProgress
+        val oldCount = messages.size
+        val oldTail = messages.lastOrNull()
         when (event.optString("type")) {
             "notifications.inbox" -> tray.receive(event)
             "command.output" -> tray.command(event.optString("message"), event.optString("level"))
@@ -855,6 +951,9 @@ internal fun ChatScreen(
             }
             else -> Unit
         }
+        if (wasAtEnd && messages.isNotEmpty() &&
+            (messages.size != oldCount || messages.lastOrNull() !== oldTail)
+        ) tailScroll++
     }
 
     DisposableEffect(client, session.id, branchEpoch) {
@@ -876,6 +975,8 @@ internal fun ChatScreen(
             fun scheduleReconnect() {
                 if (!isCurrent()) return
                 val scheduledGeneration = ++generation
+                historyReady = false
+                invalidateEarlierReads()
                 error = "连接断开，正在自动重连…"
                 val backoff = minOf(1000L * (1L shl minOf(attempt, 4)), 15000L)
                 attempt++
@@ -908,14 +1009,31 @@ internal fun ChatScreen(
                             try {
                                 val snapshot = client.transcriptSnapshot(session)
                                 if (!isCurrent()) return@launch
+                                val followTail = messages.isEmpty() || !listState.canScrollForward
+                                val anchor = if (followTail) null else viewport()
+                                val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
+                                val merged = history.mergeFreshTail(snapshot.page)
+                                invalidateEarlierReads()
+                                history = merged
+                                historyReady = true
                                 messages.clear()
-                                messages += snapshot.messages
+                                messages += merged.messages
                                 snapshot.partial?.let { messages += it }
                                 askRequest = snapshot.ask
                                 status = snapshot.status
                                 if (status.isStreaming) watch?.start() else watch?.ended()
                                 error = null
                                 replay.join(snapshot.seq)
+                                if (followTail) {
+                                    tailScroll++
+                                } else {
+                                    val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
+                                    if (index >= 0 && anchor != null) {
+                                        listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
+                                    } else {
+                                        tailScroll++
+                                    }
+                                }
                                 attempt = 0
                                 synced = true
                             } catch (e: CancellationException) {
@@ -945,8 +1063,13 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    LaunchedEffect(tailScroll) {
+        if (messages.isEmpty() || historyBusy) return@LaunchedEffect
+        val last = messages.lastIndex + historyHeaderCount()
+        listState.scrollToItem(last)
+        // 末尾のメッセージが画面より長い場合も、行の先頭で止めない。
+        val item = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
+        if (item != null && listState.canScrollForward) listState.scrollBy(item.size.toFloat())
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -980,6 +1103,19 @@ internal fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    if (historyHeaderCount() > 0) {
+                        item("earlier-history") {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                TextButton(onClick = ::loadEarlier, enabled = historyReady && !historyBusy) {
+                                    Text(if (historyBusy) "正在加载较早的消息…" else "加载较早的消息")
+                                }
+                                historyError?.let {
+                                    Text(it, color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
                     items(messages) { message -> MessageBubble(message, client, session) }
                 }
                 Column(Modifier.fillMaxWidth().heightIn(max = this@BoxWithConstraints.maxHeight * 0.60f)

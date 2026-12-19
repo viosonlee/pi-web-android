@@ -66,14 +66,15 @@ data class SessionStatus(
         copy(pendingDialogs = pendingDialogs.filterNot { it.dialogId == dialogId })
 }
 
-data class TranscriptSnapshot(
-    val messages: List<ChatMessage>,
-    val total: Int,
+internal data class TranscriptSnapshot(
+    val page: TranscriptHistoryPage,
     val status: SessionStatus,
     val seq: Long,
     val partial: ChatMessage?,
     val ask: AskRequestInfo? = null,
-)
+) {
+    val messages: List<ChatMessage> get() = page.messages
+}
 
 /** saveAttachments の戻り値。path はワークスペース相対。 */
 data class SavedAttachment(val path: String, val mimeType: String, val size: Long)
