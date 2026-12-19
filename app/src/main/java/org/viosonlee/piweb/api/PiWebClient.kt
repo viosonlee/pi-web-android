@@ -28,6 +28,7 @@ class PiWebClient(private val profile: ServerProfile) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         // 跨主机重定向不得携带认证 Cookie：逐跳校验 origin。
         .followRedirects(false)
         .followSslRedirects(false)

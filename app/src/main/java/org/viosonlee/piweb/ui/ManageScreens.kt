@@ -399,6 +399,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                     OutlinedTextField(
                         value = newToken, onValueChange = { newToken = it },
                         label = { Text("令牌（可选）") }, singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     Button(
@@ -1087,6 +1088,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                         label = {
                                             Text(currentFlow.promptPlaceholder ?: "入力")
                                         },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                     )
                                     Button(

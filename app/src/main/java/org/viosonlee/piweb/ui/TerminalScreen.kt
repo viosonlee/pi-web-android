@@ -211,7 +211,7 @@ fun TerminalScreen(
                 "→" to "\u001B[C",
             )
             keys.forEach { (label, sequence) ->
-                OutlinedButton(onClick = { connection?.sendInput(sequence) }) {
+                OutlinedButton(onClick = { connection?.sendInput(sequence) }, enabled = connection?.isReady == true) {
                     Text(label, fontSize = 12.sp)
                 }
             }
