@@ -482,4 +482,53 @@ class MobileFlowTest {
             render {}
         }
     }
+
+    @Test fun archivedReaderRequestsOnlyMessagesWithoutOpeningSocketOrComposer() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"start":0,"total":1,"messages":[{"role":"user","content":"归档内容"}]}"""))
+            val gateway = client(server)
+            render { ChatScreen(gateway, session.copy(archived=true), {}) }
+            waitText("归档内容")
+            ui.onNodeWithContentDescription("发送").assertDoesNotExist()
+            ui.onNodeWithText("已归档 · 只读").assertExists()
+            assertEquals(1,server.requestCount)
+            assertEquals("/api/machines/far/sessions/s/messages",server.takeRequest().requestUrl!!.encodedPath)
+            render {}
+        }
+    }
+
+    @Test fun privateCardUsesWorkspacePluginAndCanCancelWithoutChatPrompt() {
+        MockWebServer().use { server ->
+            val calls = LinkedBlockingQueue<String>()
+            val record = """{"requestId":"00000000-0000-0000-0000-000000000000","sessionId":"s","status":"waiting","purpose":"测试","destination":"fixture.txt"}"""
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val op = request.requestUrl!!.pathSegments.last()
+                    return when (op) {
+                        "events" -> socket()
+                        "transcript-snapshot" -> MockResponse().setBody("""{"page":{"messages":[{"role":"toolResult","toolName":"request_private_input","details":{"privateInput":$record}}]},"seq":1}""")
+                        "manifest.json" -> MockResponse().setBody("""{"plugins":[{"id":"private-input","pairedRequestVersion":1,"backendRevision":"r"}]}""")
+                        "commands" -> MockResponse().setBody("[]")
+                        else -> {
+                            if (request.method != "POST") return MockResponse().setBody("{}")
+                            calls.add(op)
+                            check(request.path!!.contains("/far/paired-plugin-backends/private-input/projects/p/workspaces/w/"))
+                            val result = if (op=="cancel") record.replace("waiting","cancelled") else record
+                            MockResponse().setBody("""{"record":$result,"active":true,"delivered":true}""")
+                        }
+                    }
+                }
+            }
+            val gateway = client(server)
+            render { ChatScreen(gateway,session,{},workspace=workspace) }
+            ui.waitUntil(7000) { ui.onAllNodes(hasText("输入私密值") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("输入私密值").performClick()
+            waitText("确认私密文件")
+            ui.onNodeWithText("返回").performClick()
+            ui.onNodeWithText("取消请求").performClick()
+            waitText("已取消")
+            assertEquals(listOf("status","cancel"),calls.toList())
+            render {}
+        }
+    }
 }

@@ -929,7 +929,22 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(client, session.id) {
+    LaunchedEffect(client, session.id, branchEpoch, session.archived) {
+        if (session.archived) {
+            try {
+                val page = client.earlierTranscript(session)
+                ensureActive()
+                history = page
+                historyReady = true
+                messages.clear()
+                messages += page.messages
+                error = null
+                tailScroll++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { error = "无法读取已归档会话" }
+            return@LaunchedEffect
+        }
         runCatching { models = client.chatModels(session) }
         runCatching { thinkingLevels = client.chatThinkingLevels(session) }
         runCatching { commands = client.chatCommands(session) }
@@ -1023,6 +1038,7 @@ internal fun ChatScreen(
                     "tool",
                     listOf(ChatPart(PartKind.TOOL_RESULT, event.optString("text"), event.optString("toolName"))),
                     streamId = toolCallId,
+                    privateRecord = org.viosonlee.piweb.api.privateRequest(event),
                 )
                 val index = if (toolCallId == null) -1 else
                     messages.indexOfLast { it.streamId == toolCallId }
@@ -1155,7 +1171,7 @@ internal fun ChatScreen(
                 },
             )
         }
-        connect()
+        if (!session.archived) connect()
         onDispose {
             disposed = true
             generation++
@@ -1183,7 +1199,8 @@ internal fun ChatScreen(
                     }
                 }) { Text("停止", color = MaterialTheme.colorScheme.error) }
             }
-            MoreActions("会话选项") { close ->
+            if (session.archived) ReloadButton { branchEpoch++ }
+            else MoreActions("会话选项") { close ->
                 DropdownMenuItem(text = { Text("选择模型") }, onClick = { close(); showModels = true })
                 DropdownMenuItem(text = { Text("思考等级") }, onClick = { close(); showThinking = true })
                 DropdownMenuItem(text = { Text("刷新会话通知") }, onClick = { close(); tray.refresh() })
@@ -1216,7 +1233,11 @@ internal fun ChatScreen(
                             }
                         }
                     }
-                    items(messages) { message -> MessageBubble(message, client, session) }
+                    items(messages) { message ->
+                        val record = message.privateRecord
+                        if (record != null) PrivateCard(client,workspace,session,record)
+                        else MessageBubble(message, client, session)
+                    }
                 }
                 Column(Modifier.fillMaxWidth().heightIn(max = this@BoxWithConstraints.maxHeight * 0.60f)
                     .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp)) {
@@ -1550,6 +1571,12 @@ internal fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObje
     val finished = parsed.copy(parts = parts, streamId = streamId)
     if (parsed.role != "assistant") {
         // user 等は assistant 行を置換しない。同一内容の直近行があれば重複とみなす。
+        val privateId = parsed.privateRecord?.requestId
+        if (privateId != null) {
+            val existing = messages.indexOfLast { it.privateRecord?.requestId == privateId }
+            if (existing >= 0) messages[existing] = finished else messages += finished
+            return
+        }
         val entryId = parsed.entryId
         val index = if (entryId != null) {
             messages.indexOfLast { it.entryId == entryId }

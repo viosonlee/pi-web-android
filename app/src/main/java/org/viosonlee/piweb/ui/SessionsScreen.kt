@@ -73,6 +73,7 @@ private fun ScopedSessionsScreen(
     var selection by remember { mutableStateOf<CatalogSelection?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf<CatalogSessionKey?>(null) }
+    var tree by remember { mutableStateOf<CatalogSession?>(null) }
     var toDelete by remember { mutableStateOf<List<CatalogSession>>(emptyList()) }
     var rename by remember { mutableStateOf<CatalogRename?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -318,6 +319,10 @@ private fun ScopedSessionsScreen(
                                 }
                                 DropdownMenu(expanded = menu == row.key && !busy, onDismissRequest = { menu = null }) {
                                     if (session.archived) {
+                                        DropdownMenuItem(text = { Text("只读查看") }, onClick = {
+                                            menu = null
+                                            onOpenSession(session)
+                                        })
                                         DropdownMenuItem(text = { Text("恢复会话") }, onClick = {
                                             submit {
                                                 client.chatRestoreSession(session)
@@ -347,6 +352,10 @@ private fun ScopedSessionsScreen(
                                                     else unread = client.markCatalogSessionUnread(row.key)
                                                 }
                                             })
+                                        if (row.canArchive) DropdownMenuItem(text = { Text("连同子会话归档") }, onClick = {
+                                            menu = null
+                                            tree = row
+                                        })
                                         if (row.canArchive) DropdownMenuItem(text = { Text("归档会话") }, onClick = {
                                             submit { executeBatch(CatalogBulkAction.ARCHIVE, listOf(row)) }
                                         })
@@ -360,6 +369,20 @@ private fun ScopedSessionsScreen(
         }
     }
 
+    tree?.let { target ->
+        AlertDialog(onDismissRequest = { tree = null }, title = { Text("连同子会话归档？") },
+            text = { Text("${target.info.title}\n${target.info.cwd}\n此操作将归档该会话及其所有后代。") },
+            confirmButton = { TextButton(onClick = {
+                tree = null
+                submit {
+                    check(rows.singleOrNull { it.key == target.key }?.canArchive == true)
+                    client.chatArchiveSessionTree(target.info)
+                    refresh()
+                    say("已归档会话树")
+                }
+            }) { Text("确认归档") } },
+            dismissButton = { TextButton(onClick = { tree = null }) { Text("取消") } })
+    }
     if (toDelete.isNotEmpty()) {
         val targets = toDelete
         AlertDialog(

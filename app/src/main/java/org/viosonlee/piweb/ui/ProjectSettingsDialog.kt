@@ -47,17 +47,19 @@ internal fun ProjectSettingsDialog(
     var error by remember(client, project.id) { mutableStateOf<String?>(null) }
     var saving by remember(client, project.id) { mutableStateOf(false) }
     LaunchedEffect(client, project.id, retry) {
-        error = null
-        try {
-            val loaded = client.projectSettings(project.id)
-            ensureActive()
-            name = loaded.project.name
-            folder = loaded.overrideFolder.orEmpty()
-            settings = loaded
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "无法读取项目设置"
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            error = null
+            try {
+                val loaded = client.projectSettings(project.id)
+                ensureActive()
+                name = loaded.project.name
+                folder = loaded.overrideFolder.orEmpty()
+                settings = loaded
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "无法读取项目设置"
+            }
         }
     }
     val current = settings
@@ -101,7 +103,7 @@ internal fun ProjectSettingsDialog(
                 if (!saving && patch != null) {
                     saving = true
                     error = null
-                    scope.launch {
+                    scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                         try {
                             client.saveProjectSettings(project.id, patch)
                             ensureActive()

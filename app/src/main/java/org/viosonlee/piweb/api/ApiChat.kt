@@ -491,7 +491,10 @@ suspend fun PiWebClient.chatArchiveSession(session: SessionInfo, machineId: Stri
 
 /** 子孫ごとアーカイブ（POST archive-tree）。 */
 suspend fun PiWebClient.chatArchiveSessionTree(session: SessionInfo, machineId: String = defaultMachineId) {
-    postSession(session, "archive-tree", machineId)
+    require(!session.archived)
+    val result = rawRequest("POST", "${machineSessionPath(machineId,session.id)}/archive-tree",
+        JSONObject().put("cwd",session.cwd), oneShot = true)
+    check(JSONObject(result).opt("archived") == true) { "服务器未确认归档，请先刷新" }
 }
 
 /** アーカイブから復元（POST restore）。 */

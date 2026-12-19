@@ -271,13 +271,13 @@ class PiWebClient private constructor(
 
     internal suspend fun earlierTranscript(
         session: SessionInfo,
-        before: Int,
+        before: Int? = null,
         limit: Int = 100,
     ): TranscriptHistoryPage {
-        require(before > 0 && limit > 0)
+        require((before == null || before > 0) && limit > 0)
         val cwd = if (session.cwd.isBlank()) "" else "cwd=${enc(session.cwd)}&"
         val path = "${machineSessionPath(defaultMachineId, session.id)}/messages" +
-            "?${cwd}limit=$limit&before=$before&media=reference"
+            "?${cwd}limit=$limit" + (before?.let { "&before=$it" } ?: "") + "&media=reference"
         return parseTranscriptHistoryPage(JSONObject(getJson(path)), requireCursor = true)
     }
 
@@ -413,6 +413,10 @@ class PiWebClient private constructor(
         /** Parses a Pi AgentMessage: {role, content: string | parts[]}. */
         fun parseMessage(o: JSONObject): ChatMessage {
             val role = o.optString("role", "unknown")
+            privateRequest(o)?.let {
+                return ChatMessage("toolResult",listOf(ChatPart(PartKind.TOOL_RESULT, "私密输入")),
+                    entryId = o.opt("entryId") as? String, streamId = o.opt("toolCallId") as? String, privateRecord = it)
+            }
             if (role == "bashExecution") return shellFinish(shellStart(o),o)
             val parts = mutableListOf<ChatPart>()
             val type = if (role == "custom") o.optString("customType").ifBlank { null } else null
