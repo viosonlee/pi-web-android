@@ -19,6 +19,11 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class WebSocketClosure(val reason: String, val code: Int? = null, val httpStatus: Int? = null) {
+    val wasClean: Boolean get() = code == 1000
+    val requiresAuthentication: Boolean get() = httpStatus == 401 || httpStatus == 403
+}
+
 /**
  * Native client for the pi-web Web/API (jmfederico/pi-web, baseline 1.202612.4).
  *
@@ -123,6 +128,13 @@ class PiWebClient private constructor(
         onMessage: (String) -> Unit,
         onClosed: (String) -> Unit,
         onOpen: () -> Unit = {},
+    ): WebSocket = openWebSocket(path, onMessage, { onClosed(it.reason) }, onOpen)
+
+    internal fun openWebSocket(
+        path: String,
+        onMessage: (String) -> Unit,
+        onClosed: (WebSocketClosure) -> Unit,
+        onOpen: () -> Unit = {},
     ): WebSocket {
         val request = Request.Builder().url(wsUrl(path)).apply {
             if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
@@ -130,8 +142,8 @@ class PiWebClient private constructor(
         return http.newWebSocket(request, object : WebSocketListener() {
             private val closed = AtomicBoolean()
 
-            private fun finish(reason: String) {
-                if (closed.compareAndSet(false, true)) onClosed(reason)
+            private fun finish(event: WebSocketClosure) {
+                if (closed.compareAndSet(false, true)) onClosed(event)
             }
 
             override fun onOpen(webSocket: WebSocket, response: Response) = onOpen()
@@ -143,15 +155,15 @@ class PiWebClient private constructor(
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-                finish(t.message ?: "WebSocket 错误")
+                finish(WebSocketClosure(t.message ?: "WebSocket 错误", httpStatus = response?.code))
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                finish(reason.ifBlank { "连接已关闭 ($code)" })
+                finish(WebSocketClosure(reason.ifBlank { "连接已关闭 ($code)" }, code = code))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
-                finish(reason.ifBlank { "连接已关闭 ($code)" })
+                finish(WebSocketClosure(reason.ifBlank { "连接已关闭 ($code)" }, code = code))
         })
     }
 

@@ -60,3 +60,19 @@ python3 tools/stage-update.py app/build/outputs/apk/debug/app-debug.apk \
 - 在两台机器间切换终端，粘贴中文与多行内容，断线重连并检查旧终端的输出与退出事件不会覆盖新连接。
 
 JVM 和 Robolectric 回归覆盖协议、部分界面与错误路径。实际网关权限、Android Keystore、系统安装器、设备渲染和真实网络切换仍需真机验收。
+
+### Terminal parity gates
+
+Reference: the pinned PI WEB browser release `v1.202612.4`
+([TerminalPanel](https://github.com/jmfederico/pi-web/blob/v1.202612.4/pi-web-plugins/terminal/TerminalPanel.ts)).
+Use synthetic output and a disposable adapter, never a real project or shell for automatic tests.
+
+| Gate | Fixture and expected result |
+|---|---|
+| Reattach to the same terminal | Break the socket after one outgoing input frame. Reattach to the same terminal id; the new replay replaces the old display once. A pending local draft is preserved but does not go out until the user sends it. A clean close checks the catalog and does not reconnect an exited terminal. |
+| Resize and switching | Shrink only the measured height; the next frame keeps the same column count and sends fewer rows. A late callback from the previous terminal must not change the new viewport, and a disposed screen must not schedule a retry. |
+| VT buffers (T02) | With the same input bytes on both sides, exercise cursor overwrite and erase, split escape and UTF-8 bytes, then `CSI ? 1049 h/l`. Exit from the alternate screen must restore the normal buffer and its cursor without adding alternate lines to its scrollback. |
+| Replay boundary (T02) | Use replay-marked output containing a terminal query. Restore output, but do not send a generated reply to the server until the renderer has handled the last replay frame. Keep generation checks on late frames. |
+| Copy and keys (T02/T01) | Match upstream wrapped-row, interior-space, wide-character and combining-symbol copy fixtures, plus Ctrl/Meta and normal/application cursor key byte fixtures. Use Android emulator instrumentation for rotation, paste and IME when available before marking them phone-only. |
+
+Rows describing future behavior are not passing assertions until their Android implementation has a matching automated test.

@@ -1,0 +1,152 @@
+package org.viosonlee.piweb
+
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Surface
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.viosonlee.piweb.api.PiWebClient
+import org.viosonlee.piweb.api.ServerProfile
+import org.viosonlee.piweb.ui.PiWebTheme
+import org.viosonlee.piweb.ui.TerminalScreen
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w360dp-h720dp-mdpi")
+class TerminalReconnectUiTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun reconnectsSameTerminalOnceAndReplacesReplayWithoutResendingInput() {
+        MockWebServer().use { server ->
+            val runs = AtomicInteger()
+            val sockets = LinkedBlockingQueue<WebSocket>()
+            val openedIds = CopyOnWriteArrayList<String>()
+            val receivedInput = LinkedBlockingQueue<Pair<Int, String>>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.pathSegments?.last()) {
+                    "manifest.json" -> manifest()
+                    "terminal.list" -> terminalList(false)
+                    "terminal.attach" -> {
+                        val run = runs.incrementAndGet()
+                        socket(
+                            onOpen = { sockets.add(it) },
+                            onFrame = { webSocket, frame ->
+                                when (frame.optString("kind")) {
+                                    "open" -> {
+                                        openedIds.add(frame.getJSONObject("input").getString("terminalId"))
+                                        if (run == 2) webSocket.send(output("origin-output", replay = true))
+                                        webSocket.send(READY)
+                                        if (run == 1) webSocket.send(output("origin-output"))
+                                        else webSocket.send(output("-after-reconnect"))
+                                    }
+                                    "data" -> frame.getJSONObject("data").also { data ->
+                                        if (data.optString("type") == "input") receivedInput.add(run to data.getString("data"))
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            render(server)
+            waitText("origin-output")
+            val first = checkNotNull(sockets.poll(2, TimeUnit.SECONDS))
+            ui.onNode(hasSetTextAction()).performTextInput("first-input")
+            ui.onNodeWithText("发送").assertIsEnabled().performClick()
+            assertEquals(1 to "first-input\r", receivedInput.poll(2, TimeUnit.SECONDS))
+            ui.onNode(hasSetTextAction()).performTextInput("unsent-draft")
+            first.close(1011, "fixture network interruption")
+            waitText("origin-output-after-reconnect")
+            assertEquals(listOf("same-terminal", "same-terminal"), openedIds.toList())
+            ui.onNodeWithText("unsent-draft").assertExists()
+            assertNull(receivedInput.poll(300, TimeUnit.MILLISECONDS))
+            ui.onNodeWithText("发送").assertIsEnabled().performClick()
+            assertEquals(2 to "unsent-draft\r", receivedInput.poll(2, TimeUnit.SECONDS))
+            dispose()
+        }
+    }
+
+    @Test fun cleanCloseChecksTheCatalogAndDoesNotReattachAnExitedTerminal() {
+        MockWebServer().use { server ->
+            val ended = AtomicBoolean(false)
+            val listed = AtomicInteger()
+            val sockets = LinkedBlockingQueue<WebSocket>()
+            val opened = AtomicInteger()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.pathSegments?.last()) {
+                    "manifest.json" -> manifest()
+                    "terminal.list" -> { listed.incrementAndGet(); terminalList(ended.get()) }
+                    "terminal.attach" -> {
+                        opened.incrementAndGet()
+                        socket(onOpen = { sockets.add(it) }, onFrame = { webSocket, frame ->
+                            if (frame.optString("kind") == "open") webSocket.send(READY)
+                        })
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            render(server)
+            waitText("已连接")
+            ended.set(true)
+            checkNotNull(sockets.poll(2, TimeUnit.SECONDS)).close(1000, "")
+            waitText("已结束")
+            assertEquals(2, listed.get())
+            assertEquals(1, opened.get())
+            dispose()
+        }
+    }
+
+    private fun render(server: MockWebServer) {
+        val client = PiWebClient(ServerProfile("fixture", server.url("/").toString(), ""))
+        ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface { TerminalScreen(client, "p", "w", "/work") {} } } } }
+    }
+
+    private fun dispose() { ui.runOnUiThread { ui.activity.setContent {} } }
+
+    private fun waitText(value: String) = ui.waitUntil(8000) {
+        ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun manifest() = MockResponse().setBody("""{"plugins":[{"id":"pi-web.terminal","backendRevision":"r"}]}""")
+
+    private fun terminalList(ended: Boolean) =
+        MockResponse().setBody("""[{"id":"same-terminal","name":"fixture","exited":$ended}]""")
+
+    private fun socket(onOpen: (WebSocket) -> Unit, onFrame: (WebSocket, JSONObject) -> Unit) =
+        MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = onOpen(webSocket)
+            override fun onMessage(webSocket: WebSocket, text: String) = onFrame(webSocket, JSONObject(text))
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        })
+
+    private fun output(text: String, replay: Boolean = false) =
+        JSONObject().put("version", 1).put("kind", "data").put("data",
+            JSONObject().put("type", "output").put("data", text).put("replay", replay)
+                .apply { if (replay) put("replayComplete", true) },
+        ).toString()
+
+    private companion object { const val READY = """{"version":1,"kind":"ready"}""" }
+}

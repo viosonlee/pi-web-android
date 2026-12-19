@@ -58,6 +58,8 @@ class TerminalApi(
         throw PiWebException("manifest 中没有 Terminal 插件（可能是 recovery mode）")
     }
 
+    internal fun refreshRevisionOnNextAttach() { cachedRevision = null }
+
     private suspend fun request(operation: String, input: Any?): String {
         val body = JSONObject()
             .put("revision", revision())
@@ -102,10 +104,11 @@ class TerminalApi(
         onError: (String) -> Unit,
         onClosed: (String) -> Unit,
         onReady: () -> Unit = {},
+        onCloseDetails: ((WebSocketClosure) -> Unit)? = null,
     ): TerminalConnection {
         val revision = revision()
-        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady, TerminalGeometry(cols, rows))
-        val socket = client.newWebSocket(
+        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady, TerminalGeometry(cols, rows), onCloseDetails)
+        val socket = client.openWebSocket(
             path = "${basePath()}/channels/terminal.attach",
             onMessage = { text -> connection.handleMessage(text) },
             onClosed = { reason -> connection.handleClosed(reason) },
@@ -146,6 +149,7 @@ class TerminalConnection internal constructor(
     private val onClosed: (String) -> Unit,
     private val onReady: () -> Unit = {},
     initialGeometry: TerminalGeometry? = null,
+    private val onCloseDetails: ((WebSocketClosure) -> Unit)? = null,
 ) {
     private var socket: WebSocket? = null
     private var ready = false
@@ -260,7 +264,9 @@ class TerminalConnection internal constructor(
         }
     }
 
-    internal fun handleClosed(reason: String) {
+    internal fun handleClosed(reason: String) = handleClosed(WebSocketClosure(reason))
+
+    internal fun handleClosed(event: WebSocketClosure) {
         synchronized(lock) {
             if (closed) return
             closed = true
@@ -268,7 +274,8 @@ class TerminalConnection internal constructor(
             pending.clear()
             pendingResize = null
             socket = null
-            onClosed(reason)
+            onClosed(event.reason)
+            onCloseDetails?.invoke(event)
         }
     }
 }

@@ -46,14 +46,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.TerminalApi
 import org.viosonlee.piweb.api.TerminalConnection
 import org.viosonlee.piweb.api.TerminalInfo
 import org.viosonlee.piweb.api.TerminalGeometry
+import org.viosonlee.piweb.api.TerminalReconnectBackoff
 
 private const val MAX_OUTPUT_CHARS = 200_000
+
+private data class RetryTerminal(val id: String, val generation: Int, val delayMillis: Long)
 
 /**
  * ワークスペースのターミナル画面。
@@ -80,6 +84,9 @@ fun TerminalScreen(
     var connection by remember { mutableStateOf<TerminalConnection?>(null) }
     var connectionReady by remember { mutableStateOf(false) }
     var attachKey by remember { mutableStateOf(0) }
+    var scheduledRetry by remember(api) { mutableStateOf<RetryTerminal?>(null) }
+    val backoff = remember(api) { TerminalReconnectBackoff() }
+    var replacingOutput by remember(api) { mutableStateOf(false) }
     var geometry by remember(api) { mutableStateOf(TerminalGeometry.Unmeasured) }
     val scrollState = rememberScrollState()
 
@@ -92,6 +99,7 @@ fun TerminalScreen(
     fun invalidateConnection() {
         // Compose の再構成より先に、現在の画面から古い通知を遮断する。
         attachEpoch.advance()
+        scheduledRetry = null
         connection?.close()
         connection = null
         connectionReady = false
@@ -100,6 +108,8 @@ fun TerminalScreen(
     fun selectTerminal(id: String?) {
         if (selectedId == id) return
         invalidateConnection()
+        backoff.reset()
+        replacingOutput = false
         draft = ""
         output = ""
         status = null
@@ -135,6 +145,16 @@ fun TerminalScreen(
     }
 
     LaunchedEffect(api) { refreshList() }
+    LaunchedEffect(scheduledRetry) {
+        val retry = scheduledRetry ?: return@LaunchedEffect
+        delay(retry.delayMillis)
+        if (scheduledRetry == retry && selectedId == retry.id && attachKey == retry.generation) {
+            invalidateConnection()
+            api.refreshRevisionOnNextAttach()
+            replacingOutput = true
+            attachKey++
+        }
+    }
 
     // 通知を受け取った時点ではなく、Main で状態反映する時点で世代を確認する。
     DisposableEffect(api, selectedId, attachKey) {
@@ -146,9 +166,12 @@ fun TerminalScreen(
             fun isCurrent() = attachEpoch.current(token)
             var conn: TerminalConnection? = null
             var ended = false
-            output = ""
+            val replacing = replacingOutput
+            val generation = attachKey
+            var bufferedOutput = ""
+            var readyForOutput = !replacing
             error = null
-            status = "连接中…"
+            status = if (replacing) "正在重新连接…" else "连接中…"
             connectionReady = false
 
             fun finish(message: String) {
@@ -157,6 +180,31 @@ fun TerminalScreen(
                 connectionReady = false
                 connection = null
                 conn?.close()
+            }
+
+            fun retryAfterFailure() {
+                scheduledRetry = RetryTerminal(terminalId, generation, backoff.nextDelayMillis())
+            }
+
+            suspend fun checkAfterCleanClose() {
+                try {
+                    val list = api.list()
+                    if (!isCurrent()) return
+                    val current = list.firstOrNull { it.id == terminalId }
+                    if (current == null || current.exited) {
+                        status = if (current == null) "此终端不再可用" else "已结束"
+                        if (current != null) {
+                            val index = terminals.indexOfFirst { it.id == terminalId }
+                            if (index >= 0) terminals[index] = current
+                        }
+                        return
+                    }
+                    scheduledRetry = RetryTerminal(terminalId, generation, 0)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (isCurrent()) retryAfterFailure()
+                }
             }
 
             val job = scope.launch {
@@ -168,7 +216,10 @@ fun TerminalScreen(
                         rows = initialGeometry.rows,
                         onOutput = { chunk ->
                             scope.launch {
-                                if (isCurrent() && !ended) output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
+                                if (isCurrent() && !ended) {
+                                    if (readyForOutput) output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
+                                    else bufferedOutput = (bufferedOutput + chunk).takeLast(MAX_OUTPUT_CHARS)
+                                }
                             }
                         },
                         onExit = { code ->
@@ -180,14 +231,33 @@ fun TerminalScreen(
                             }
                         },
                         onError = { message -> scope.launch { if (isCurrent() && !ended) error = message } },
-                        onClosed = { reason ->
+                        onClosed = {},
+                        onCloseDetails = { closure ->
                             scope.launch {
-                                if (isCurrent() && !ended) finish("连接断开：$reason")
+                                if (isCurrent() && !ended) {
+                                    when {
+                                        closure.requiresAuthentication -> finish("终端连接需要重新认证")
+                                        closure.wasClean -> {
+                                            finish("正在检查终端是否仍在运行…")
+                                            checkAfterCleanClose()
+                                        }
+                                        else -> {
+                                            finish("连接断开，等待重连…")
+                                            retryAfterFailure()
+                                        }
+                                    }
+                                }
                             }
                         },
                         onReady = {
                             scope.launch {
                                 if (isCurrent() && !ended) {
+                                    if (!readyForOutput) {
+                                        output = bufferedOutput
+                                        bufferedOutput = ""
+                                        readyForOutput = true
+                                    }
+                                    backoff.reset()
                                     connectionReady = true
                                     status = "已连接"
                                 }
@@ -206,8 +276,9 @@ fun TerminalScreen(
                     throw e
                 } catch (e: Exception) {
                     if (isCurrent() && !ended) {
-                        finish("连接失败")
+                        finish("连接失败，等待重连…")
                         error = e.message
+                        retryAfterFailure()
                     }
                 }
             }
@@ -371,7 +442,13 @@ fun TerminalScreen(
                     Text(label, fontSize = 12.sp)
                 }
             }
-            OutlinedButton(onClick = { invalidateConnection(); attachKey++ }) { Text("重新连接", fontSize = 12.sp) }
+            OutlinedButton(enabled = terminals.any { it.id == selectedId && !it.exited }, onClick = {
+                invalidateConnection()
+                backoff.reset()
+                api.refreshRevisionOnNextAttach()
+                replacingOutput = true
+                attachKey++
+            }) { Text("重新连接", fontSize = 12.sp) }
 
         }
 
