@@ -328,9 +328,9 @@ fun AskCard(
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(14.dp).heightIn(max = 520.dp)
+                .verticalScroll(androidx.compose.foundation.rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.heightIn(max = 520.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
         ) {
             request.context?.let { MarkdownText(it) }
             for (question in request.questions) {
