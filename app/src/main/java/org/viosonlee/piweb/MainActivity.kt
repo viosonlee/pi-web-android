@@ -539,6 +539,7 @@ internal fun ProjectsScreen(
     var selectedWorktreeProject by remember(client) { mutableStateOf<Project?>(null) }
     var removalOffer by remember(client) { mutableStateOf<org.viosonlee.piweb.api.WorkspaceRemovalOffer?>(null) }
     var removalNotice by remember(client) { mutableStateOf<String?>(null) }
+    var removalRun by remember(client) { mutableStateOf<org.viosonlee.piweb.api.WorkspaceRemovalRun?>(null) }
     val selectedId by rememberUpdatedState(client.defaultMachineId)
     var loading by remember(client, reloadKey) { mutableStateOf(true) }
     var error by remember(client, reloadKey) { mutableStateOf<String?>(null) }
@@ -616,6 +617,17 @@ internal fun ProjectsScreen(
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         removalNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        removalRun?.let { run ->
+            org.viosonlee.piweb.ui.WorkspaceRemovalStatusCard(client, run,
+                onUpdate = { updated ->
+                    if (removalRun?.id == updated.id) {
+                        removalRun = updated
+                        if (updated.status == org.viosonlee.piweb.api.WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
+                    }
+                },
+                onDismiss = { removalRun = null },
+            )
+        }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -682,7 +694,9 @@ internal fun ProjectsScreen(
             client, offer, onDismiss = { removalOffer = null },
             onRun = { run ->
                 removalOffer = null
-                removalNotice = "移除任务已提交（${run.id}，${run.status}）。这是后台任务，完成后请刷新工作区。"
+                removalNotice = null
+                removalRun = run
+                if (run.status == org.viosonlee.piweb.api.WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
             },
             onNeedsRefresh = { message ->
                 removalOffer = null

@@ -42,7 +42,8 @@ class TerminalApi(
     /** manifest から Terminal プラグインの backendRevision を取得する。 */
     suspend fun revision(): String {
         cachedRevision?.let { return it }
-        val manifest = JSONObject(client.rawRequest("GET", "pi-web-plugins/manifest.json"))
+        val prefix = if (machineId == LOCAL_MACHINE_ID) "" else "${machineApiPath(machineId)}/"
+        val manifest = JSONObject(client.rawRequest("GET", "${prefix}pi-web-plugins/manifest.json"))
         val plugins = manifest.optJSONArray("plugins") ?: JSONArray()
         for (i in 0 until plugins.length()) {
             val entry = plugins.optJSONObject(i) ?: continue
@@ -68,6 +69,9 @@ class TerminalApi(
         val array = JSONArray(request("terminal.list", null))
         return List(array.length()) { i -> parseTerminalInfo(array.getJSONObject(i)) }
     }
+
+    internal suspend fun listRuns(filter: JSONObject): JSONArray =
+        JSONArray(request("terminal.list-runs", filter))
 
     suspend fun create(cols: Int = 100, rows: Int = 40): TerminalInfo {
         val input = JSONObject().put("cols", cols).put("rows", rows)

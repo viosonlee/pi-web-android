@@ -52,7 +52,17 @@ internal fun parseWorkspaceRemovalOffer(
 
 enum class WorkspaceRemovalStatus { QUEUED, RUNNING, SUCCEEDED, FAILED }
 
-data class WorkspaceRemovalRun(val id: String, val status: WorkspaceRemovalStatus)
+internal data class WorkspaceRemovalRun(
+    val id: String,
+    val status: WorkspaceRemovalStatus,
+    internal val machineId: String,
+    internal val projectId: String,
+    internal val executionWorkspaceId: String,
+    internal val terminalId: String,
+    internal val targetId: String,
+    val targetPath: String,
+    val exitCode: Int?,
+)
 
 internal sealed interface WorkspaceRemovalResult {
     data class Run(val run: WorkspaceRemovalRun) : WorkspaceRemovalResult
@@ -61,16 +71,27 @@ internal sealed interface WorkspaceRemovalResult {
 
 private fun JSONObject.nonBlankString(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
 
-internal fun parseWorkspaceRemovalRun(json: JSONObject, offer: WorkspaceRemovalOffer): WorkspaceRemovalRun? {
-    if (json.opt("projectId") != offer.projectId || json.opt("origin") != "core") return null
+internal fun parseWorkspaceRemovalRun(json: JSONObject, offer: WorkspaceRemovalOffer): WorkspaceRemovalRun? =
+    parseWorkspaceRemovalRun(json, offer.machineId, offer.projectId, offer.workspaceId, offer.path)
+        ?.takeIf { it.executionWorkspaceId != offer.workspaceId }
+
+private fun parseWorkspaceRemovalRun(
+    json: JSONObject,
+    machineId: String,
+    projectId: String,
+    targetId: String,
+    targetPath: String,
+): WorkspaceRemovalRun? {
+    if (json.opt("projectId") != projectId || json.opt("origin") != "core") return null
     if (json.has("scope") && json.opt("scope") != "workspace") return null
     val metadata = json.optJSONObject("metadata") ?: return null
     if (metadata.opt("pi.operation") != "workspace.delete" ||
-        metadata.opt("target.workspaceId") != offer.workspaceId ||
-        metadata.opt("target.workspacePath") != offer.path
+        metadata.opt("target.workspaceId") != targetId ||
+        metadata.opt("target.workspacePath") != targetPath
     ) return null
-    // workspaceId は、削除される側ではなくコマンドを実行する安全な別のワークスペース。
-    if (json.nonBlankString("workspaceId") == null || json.nonBlankString("terminalId") == null) return null
+    val executionWorkspaceId = json.nonBlankString("workspaceId")
+        ?.takeIf { it != "." && it != ".." } ?: return null
+    val terminalId = json.nonBlankString("terminalId") ?: return null
     val id = json.nonBlankString("id") ?: return null
     val status = when (json.opt("status")) {
         "queued" -> WorkspaceRemovalStatus.QUEUED
@@ -79,7 +100,27 @@ internal fun parseWorkspaceRemovalRun(json: JSONObject, offer: WorkspaceRemovalO
         "failed" -> WorkspaceRemovalStatus.FAILED
         else -> return null
     }
-    return WorkspaceRemovalRun(id, status)
+    return WorkspaceRemovalRun(
+        id, status, machineId, projectId, executionWorkspaceId, terminalId, targetId, targetPath,
+        json.opt("exitCode") as? Int,
+    )
+}
+
+/** Queries only the command run bound to the server's deletion receipt. Does not start or retry removal. */
+internal suspend fun PiWebClient.readWorkspaceRemovalStatus(expected: WorkspaceRemovalRun): WorkspaceRemovalRun? {
+    require(defaultMachineId == expected.machineId)
+    val api = TerminalApi(this, expected.projectId, expected.executionWorkspaceId)
+    val metadata = JSONObject()
+        .put("pi.operation", "workspace.delete")
+        .put("target.workspaceId", expected.targetId)
+        .put("target.workspacePath", expected.targetPath)
+    val runs = api.listRuns(JSONObject().put("terminalId", expected.terminalId).put("metadata", metadata))
+    return (0 until runs.length()).mapNotNull { i ->
+        val row = runs.optJSONObject(i) ?: return@mapNotNull null
+        parseWorkspaceRemovalRun(row, expected.machineId, expected.projectId, expected.targetId, expected.targetPath)
+            ?.takeIf { it.id == expected.id && it.terminalId == expected.terminalId &&
+                it.executionWorkspaceId == expected.executionWorkspaceId }
+    }.singleOrNull()
 }
 
 internal suspend fun PiWebClient.submitWorkspaceRemoval(offer: WorkspaceRemovalOffer): WorkspaceRemovalResult {

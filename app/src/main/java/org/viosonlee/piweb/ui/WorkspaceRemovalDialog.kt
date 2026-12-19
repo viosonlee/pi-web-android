@@ -1,6 +1,7 @@
 package org.viosonlee.piweb.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +26,8 @@ import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.WorkspaceRemovalOffer
 import org.viosonlee.piweb.api.WorkspaceRemovalResult
 import org.viosonlee.piweb.api.WorkspaceRemovalRun
+import org.viosonlee.piweb.api.WorkspaceRemovalStatus
+import org.viosonlee.piweb.api.readWorkspaceRemovalStatus
 import org.viosonlee.piweb.api.submitWorkspaceRemoval
 
 /** 選択時の確認値で一度だけ送信し、古い確認値を自動で使い直さない。 */
@@ -75,4 +78,53 @@ internal fun WorkspaceRemovalDialog(
             }) { Text(if (submitted) "提交中…" else "确认移除", color = MaterialTheme.colorScheme.error) }
         },
     )
+}
+
+@Composable
+internal fun WorkspaceRemovalStatusCard(
+    client: PiWebClient,
+    run: WorkspaceRemovalRun,
+    onUpdate: (WorkspaceRemovalRun) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.runtime.key(client, run.id) {
+        val scope = rememberCoroutineScope()
+        var checking by remember { mutableStateOf(false) }
+        var feedback by remember { mutableStateOf<String?>(null) }
+        val finished = run.status == WorkspaceRemovalStatus.SUCCEEDED || run.status == WorkspaceRemovalStatus.FAILED
+        val message = when (run.status) {
+            WorkspaceRemovalStatus.QUEUED -> "移除任务排队中"
+            WorkspaceRemovalStatus.RUNNING -> "移除任务执行中"
+            WorkspaceRemovalStatus.SUCCEEDED -> "服务器报告移除成功"
+            WorkspaceRemovalStatus.FAILED -> "工作区移除失败" + (run.exitCode?.let { "（退出码：$it）" } ?: "")
+        }
+        Column {
+            Text(message, style = MaterialTheme.typography.labelLarge)
+            Text(run.targetPath, style = MaterialTheme.typography.bodySmall)
+            feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Row {
+                if (!finished) TextButton(enabled = !checking, onClick = {
+                    if (!checking) {
+                        checking = true
+                        feedback = null
+                        scope.launch {
+                            try {
+                                val updated = client.readWorkspaceRemovalStatus(run)
+                                if (updated == null) feedback = "未找到匹配的任务记录，移除结果尚未确认。"
+                                else if (run.status != WorkspaceRemovalStatus.RUNNING ||
+                                    updated.status != WorkspaceRemovalStatus.QUEUED) onUpdate(updated)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                feedback = "暂时无法读取任务状态。此操作不会重新提交移除。"
+                            } finally {
+                                checking = false
+                            }
+                        }
+                    }
+                }) { Text(if (checking) "查询中…" else "查询移除状态") }
+                TextButton(enabled = !checking, onClick = onDismiss) { Text("关闭状态") }
+            }
+        }
+    }
 }
