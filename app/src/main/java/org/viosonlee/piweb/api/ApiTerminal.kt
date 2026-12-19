@@ -161,8 +161,10 @@ class TerminalConnection internal constructor(
         // チャネル上限 64KiB/フレームのため分割する（上流 terminalInputFrames 相当）。
         var rest = data
         while (rest.isNotEmpty()) {
-            val chunk = rest.take(16_384)
-            rest = rest.drop(16_384)
+            var cut = minOf(16_384, rest.length)
+            if (cut < rest.length && rest[cut - 1].isHighSurrogate()) cut -= 1
+            val chunk = rest.take(cut)
+            rest = rest.drop(cut)
             if (!sendData(JSONObject().put("type", "input").put("data", chunk))) return false
         }
         return true

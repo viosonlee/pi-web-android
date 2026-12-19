@@ -126,7 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             org.viosonlee.piweb.ui.PiWebTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+                Surface(modifier = Modifier.fillMaxSize().androidx.compose.foundation.layout.systemBarsPadding()) {
                     PiWebApp(this)
                 }
             }
