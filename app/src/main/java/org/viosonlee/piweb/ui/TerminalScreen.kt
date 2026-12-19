@@ -63,6 +63,7 @@ fun TerminalScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
     var connection by remember { mutableStateOf<TerminalConnection?>(null) }
+    var readyTick by remember { mutableStateOf(0) }
     var attachKey by remember { mutableStateOf(0) }
     var cols by remember { mutableStateOf(100) }
     val rows = 40
@@ -109,6 +110,7 @@ fun TerminalScreen(
                         onClosed = { reason ->
                             scope.launch { status = "连接断开：$reason"; connection = null }
                         },
+                        onReady = { scope.launch { readyTick++; status = "已连接" } },
                     )
                 }.onSuccess {
                     conn = it
@@ -244,7 +246,7 @@ fun TerminalScreen(
                 singleLine = true,
             )
             Button(
-                enabled = connection?.isReady == true,
+                enabled = connection?.isReady == true && readyTick >= 0,
                 onClick = {
                     if (connection?.sendInput(draft + "\r") == true) draft = ""
                     else error = "终端未连接，命令未发送"

@@ -102,9 +102,10 @@ class TerminalApi(
         onExit: (Int?) -> Unit,
         onError: (String) -> Unit,
         onClosed: (String) -> Unit,
+        onReady: () -> Unit = {},
     ): TerminalConnection {
         val revision = revision()
-        val connection = TerminalConnection(onOutput, onExit, onError, onClosed)
+        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady)
         val socket = client.newWebSocket(
             path = "${basePath()}/channels/terminal.attach",
             onMessage = { text -> connection.handleMessage(text) },
@@ -144,6 +145,7 @@ class TerminalConnection internal constructor(
     private val onExit: (Int?) -> Unit,
     private val onError: (String) -> Unit,
     private val onClosed: (String) -> Unit,
+    private val onReady: () -> Unit = {},
 ) {
     private var socket: WebSocket? = null
     private var ready = false
@@ -203,6 +205,7 @@ class TerminalConnection internal constructor(
                     pending.clear()
                 }
                 queued.forEach { socket?.send(it) }
+                onReady()
             }
             "error" -> onError(
                 listOf(envelope.optString("code"), envelope.optString("message"))
