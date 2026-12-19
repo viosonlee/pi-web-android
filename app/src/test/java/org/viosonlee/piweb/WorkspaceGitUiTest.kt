@@ -5,6 +5,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import okhttp3.mockwebserver.Dispatcher
@@ -85,4 +86,65 @@ class WorkspaceGitUiTest {
             ui.runOnUiThread { ui.activity.setContent {} }
         }
     }
+    @Test fun treeAndListKeepSubmodulePointerAndNestedFileSelectableAtTheirOriginalPaths() {
+        MockWebServer().use { server ->
+            val requested = CopyOnWriteArrayList<Pair<String, Boolean>>()
+            val unsupported = CopyOnWriteArrayList<String>()
+            val route = "/api/paired-plugin-backends/git/projects/p/workspaces/w"
+            val pointer = "vendor"
+            val child = "vendor/nested/new name.kt"
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/pi-web-plugins/manifest.json" -> MockResponse().setBody(
+                        """{"plugins":[{"id":"git","pairedRequestVersion":1,"backendRevision":"fixture-r"}]}""")
+                    "$route/status" -> MockResponse().setBody("""
+                        {"isGitRepo":true,"branch":"main","submodules":["vendor"],"files":[
+                          {"path":"vendor","index":"modified","workingTree":"unmodified","submoduleFromCommit":"aaaaaaa","submoduleToCommit":"bbbbbbb"},
+                          {"path":"vendor/nested/new name.kt","oldPath":"vendor/nested/old name.kt","index":"added","workingTree":"renamed"}
+                        ]}
+                    """.trimIndent())
+                    "$route/diff" -> {
+                        val input = JSONObject(request.body.readUtf8()).getJSONObject("input")
+                        val path = input.getString("path")
+                        val staged = input.getBoolean("staged")
+                        requested += path to staged
+                        val line = if (path == pointer) "+pointer diff" else "+nested diff"
+                        MockResponse().setBody(JSONObject().put("path", path).put("staged", staged)
+                            .put("diff", "@@ -0,0 +1 @@\n$line\n").put("truncated", false).toString())
+                    }
+                    else -> {
+                        unsupported += request.path.orEmpty()
+                        MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val client = PiWebClient(ServerProfile("fixture", server.url("/").toString(), "pi_auth=fixture"))
+            val project = Project(id = "p", name = "Git Fixture", path = "/repo")
+            val workspace = Workspace(id = "w", projectId = "p", label = "Git Fixture", path = "/repo", isMain = true)
+            ui.runOnUiThread {
+                ui.activity.setContent { PiWebTheme { Surface { WorkspaceGitScreen(client, project, workspace) {} } } }
+            }
+            fun await(label: String) = ui.waitUntil(7000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            await("vendor")
+            ui.onNodeWithText("vendor").performClick()
+            ui.onNodeWithText("nested/new name.kt").assertExists()
+            ui.onNodeWithText("树形").performClick()
+            ui.onNodeWithText("nested/new name.kt").assertDoesNotExist()
+            ui.onNodeWithText("全部展开").performClick()
+            ui.onNodeWithText("aaaaaaa → bbbbbbb").performClick()
+            await("+pointer diff")
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithText("全部折叠").performClick()
+            ui.onNodeWithText("new name.kt").assertDoesNotExist()
+            ui.onNodeWithText("vendor").performClick()
+            ui.onNodeWithText("nested").performClick()
+            ui.onNodeWithText("原路径：vendor/nested/old name.kt").assertExists()
+            ui.onNodeWithText("new name.kt").performClick()
+            await("+nested diff")
+            assertEquals(listOf(pointer to true, child to false), requested.toList())
+            assertEquals(emptyList<String>(), unsupported.toList())
+            ui.runOnUiThread { ui.activity.setContent {} }
+        }
+    }
+
 }

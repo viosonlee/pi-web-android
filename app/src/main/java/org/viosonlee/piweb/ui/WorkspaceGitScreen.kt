@@ -34,10 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import org.viosonlee.piweb.api.GitChangeRow
+import org.viosonlee.piweb.api.GitChangeView
 import org.viosonlee.piweb.api.GitState
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.PiWebException
@@ -48,6 +52,7 @@ import org.viosonlee.piweb.api.WorkspaceGitApi
 import org.viosonlee.piweb.api.WorkspaceGitDiff
 import org.viosonlee.piweb.api.WorkspaceGitFile
 import org.viosonlee.piweb.api.WorkspaceGitStatus
+import org.viosonlee.piweb.api.buildGitChangeHierarchy
 import org.viosonlee.piweb.api.unifiedGitPreview
 
 @Composable
@@ -58,6 +63,15 @@ internal fun WorkspaceGitScreen(client: PiWebClient, project: Project, workspace
     var generation by remember(api) { mutableIntStateOf(0) }
     var loading by remember(api) { mutableStateOf(true) }
     var error by remember(api) { mutableStateOf<String?>(null) }
+    var view by remember { mutableStateOf(GitChangeView.LIST) }
+    var expandedPaths by remember(api) { mutableStateOf(emptySet<String>()) }
+
+    fun switchView(next: GitChangeView) {
+        if (next != view) {
+            view = next
+            expandedPaths = emptySet()
+        }
+    }
 
     LaunchedEffect(api, generation) {
         val requestGeneration = generation
@@ -99,22 +113,71 @@ internal fun WorkspaceGitScreen(client: PiWebClient, project: Project, workspace
         if (summary.ahead != null || summary.behind != null) {
             Text("领先 ${summary.ahead ?: 0} · 落后 ${summary.behind ?: 0}")
         }
-        if (summary.submodules.isNotEmpty()) Text("有变更的子模块：${summary.submodules.joinToString("、")}")
-        if (summary.files.isEmpty()) Text("没有待提交的文件变更。")
+        if (summary.files.isEmpty()) {
+            Text("没有待提交的文件变更。")
+            return@Column
+        }
+        val hierarchy = remember(summary, view) { buildGitChangeHierarchy(summary.files, summary.submodules, view) }
+        val visible = remember(hierarchy, expandedPaths) { hierarchy.visibleRows(expandedPaths) }
+        val expandable = hierarchy.expandablePaths
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { switchView(GitChangeView.LIST) }, enabled = view != GitChangeView.LIST) { Text("列表") }
+            TextButton(onClick = { switchView(GitChangeView.TREE) }, enabled = view != GitChangeView.TREE) { Text("树形") }
+            if (expandable.isNotEmpty()) {
+                val allExpanded = expandable.all(expandedPaths::contains)
+                TextButton(onClick = { expandedPaths = if (allExpanded) emptySet() else expandable.toSet() }) {
+                    Text(if (allExpanded) "全部折叠" else "全部展开")
+                }
+            }
+        }
         LazyColumn {
-            items(summary.files) { change ->
-                Column(Modifier.fillMaxWidth().clickable(enabled = !loading && error == null) { selected = change }
-                    .padding(vertical = 12.dp)) {
-                    Text(change.path, style = MaterialTheme.typography.bodyLarge)
-                    change.oldPath?.let { Text("原路径：$it", style = MaterialTheme.typography.bodySmall) }
-                    Text("暂存：${change.index.label()}  ·  工作树：${change.workingTree.label()}",
-                        style = MaterialTheme.typography.bodySmall)
-                    if (change.submoduleFrom != null && change.submoduleTo != null) {
-                        Text("子模块：${change.submoduleFrom} → ${change.submoduleTo}", style = MaterialTheme.typography.bodySmall)
+            items(visible, key = GitChangeRow::key) { row ->
+                // パスの深さは保持し、小画面ではインデントの表示幅だけを制限する。
+                val inset = (row.depth.coerceAtMost(8) * 12).dp
+                when (row) {
+                    is GitChangeRow.Directory -> {
+                        val open = row.path in expandedPaths
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                expandedPaths = if (open) expandedPaths - row.path else expandedPaths + row.path
+                            }.semantics { stateDescription = if (open) "已展开" else "已折叠" }
+                                .padding(start = inset, top = 10.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (open) "▾" else "▸")
+                            Text(row.label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            if (row.submodule) Text("子模块", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    is GitChangeRow.File -> GitChangeFileRow(row, inset, !loading && error == null) {
+                        selected = row.change
                     }
                 }
                 HorizontalDivider()
             }
+        }
+    }
+}
+
+@Composable
+private fun GitChangeFileRow(
+    row: GitChangeRow.File,
+    inset: androidx.compose.ui.unit.Dp,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val change = row.change
+    Column(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick)
+        .padding(start = inset, top = 12.dp, bottom = 12.dp)) {
+        Text(row.label, style = MaterialTheme.typography.bodyLarge)
+        change.oldPath?.let { Text("原路径：$it", style = MaterialTheme.typography.bodySmall) }
+        Text("暂存：${change.index.label()}  ·  工作树：${change.workingTree.label()}",
+            style = MaterialTheme.typography.bodySmall)
+        if (change.submoduleFrom != null && change.submoduleTo != null &&
+            row.label != "${change.submoduleFrom} → ${change.submoduleTo}"
+        ) {
+            Text("子模块：${change.submoduleFrom} → ${change.submoduleTo}", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
