@@ -144,6 +144,7 @@ private sealed interface Screen {
     data class Sessions(val project: Project, val workspace: Workspace) : Screen
     data class Chat(val session: SessionInfo, val project: Project, val workspace: Workspace, val initialDraft: String = "") : Screen
     data class Files(val project: Project, val workspace: Workspace) : Screen
+    data class Git(val project: Project, val workspace: Workspace) : Screen
     data class Terminal(val project: Project, val workspace: Workspace) : Screen
     data object Manage : Screen
 }
@@ -254,6 +255,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             is Screen.Chat -> Screen.Sessions(current.project, current.workspace)
             is Screen.Files -> Screen.Sessions(current.project, current.workspace)
             is Screen.Terminal -> Screen.Sessions(current.project, current.workspace)
+            is Screen.Git -> Screen.Sessions(current.project, current.workspace)
             Screen.Settings -> if (currentCredentialOk && !profileBusy) Screen.Projects else Screen.Settings
             else -> Screen.Projects
         }
@@ -294,6 +296,10 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             client = client, project = current.project, workspace = current.workspace,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
         )
+        is Screen.Git -> org.viosonlee.piweb.ui.WorkspaceGitScreen(
+            client = client, project = current.project, workspace = current.workspace,
+            onBack = { screen = Screen.Sessions(current.project, current.workspace) },
+        )
         is Screen.Terminal -> TerminalScreen(
             client = client, projectId = current.project.id,
             workspaceId = current.workspace.id, workspacePath = current.workspace.path,
@@ -308,6 +314,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             onUpdates = { updates = UpdateMode.Manual },
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
+            onOpenGit = { screen = Screen.Git(current.project, current.workspace) },
         )
         is Screen.Chat -> androidx.compose.runtime.key(client, current.session.cwd, current.session.id) {
             val watch = remember(current.session.id, client) {

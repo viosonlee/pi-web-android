@@ -29,8 +29,9 @@ internal fun SessionsScreen(
     onUpdates: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenGit: (() -> Unit)? = null,
 ) = key(client, project.id, workspace.id, workspace.path) {
-    ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates, onOpenFiles, onOpenTerminal)
+    ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates, onOpenFiles, onOpenTerminal, onOpenGit)
 }
 
 private data class CatalogRename(val row: CatalogSession, val text: String, val error: String? = null)
@@ -54,6 +55,7 @@ private fun ScopedSessionsScreen(
     onUpdates: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenGit: (() -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(true) }
@@ -200,6 +202,9 @@ private fun ScopedSessionsScreen(
                 ) {
                     FilledTonalButton(enabled = !busy, onClick = onOpenFiles, modifier = Modifier.weight(1f)) { Text("文件", maxLines = 1) }
                     FilledTonalButton(enabled = !busy, onClick = onOpenTerminal, modifier = Modifier.weight(1f)) { Text("终端", maxLines = 1) }
+                    onOpenGit?.let { action ->
+                        FilledTonalButton(enabled = !busy, onClick = action, modifier = Modifier.weight(1f)) { Text("Git", maxLines = 1) }
+                    }
                 }
                 TabRow(selectedTabIndex = section.ordinal) {
                     CatalogSection.entries.forEach { tab ->
