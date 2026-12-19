@@ -53,6 +53,37 @@ internal class WorktreeFlows(private val client: PiWebClient, private val projec
     }
 }
 
+private fun isWindowsWorktreePath(path: String): Boolean =
+    path.startsWith("\\\\") || (path.length >= 3 && (path[0] in 'A'..'Z' || path[0] in 'a'..'z') &&
+        path[1] == ':' && (path[2] == '/' || path[2] == '\\'))
+
 internal fun isWorktreeDestination(path: String): Boolean =
-    (path.startsWith("/") || Regex("^[A-Za-z]:[/\\\\]").containsMatchIn(path) || path.startsWith("\\\\")) &&
+    (path.startsWith("/") || isWindowsWorktreePath(path)) &&
         !path.endsWith("/") && !path.endsWith("\\") && '\u0000' !in path && path.toByteArray().size <= 4096
+
+internal fun worktreeFolderName(input: String): String = input.trim().takeIf {
+    it.isNotEmpty() && it.length <= 255 && it != "." && it != ".." &&
+        it.none { ch -> ch == '/' || ch == '\\' || ch == '\u0000' }
+}.orEmpty()
+
+internal fun worktreeBranchSuggestion(name: String): String {
+    if (name.isEmpty()) return ""
+    val branch = name.replace(Regex("[^\\p{L}\\p{N}\\p{M}_-]+"), "-").trim('-')
+    return when (branch) {
+        "HEAD" -> "worktree-HEAD"
+        "" -> "worktree"
+        else -> branch
+    }
+}
+
+internal fun worktreeDestinationSuggestion(parent: String, name: String): String {
+    val windows = isWindowsWorktreePath(parent)
+    if (!windows && !parent.startsWith("/")) return ""
+    val child = worktreeFolderName(name).takeIf(String::isNotEmpty) ?: return ""
+    val separator = when {
+        parent.endsWith("/") || (windows && parent.endsWith("\\")) -> ""
+        windows -> "\\"
+        else -> "/"
+    }
+    return (parent + separator + child).takeIf(::isWorktreeDestination).orEmpty()
+}

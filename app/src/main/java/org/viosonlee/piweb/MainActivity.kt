@@ -543,6 +543,7 @@ internal fun ProjectsScreen(
     var machines by remember(gateway) { mutableStateOf<List<MachineInfo>>(emptyList()) }
     var machineError by remember(gateway) { mutableStateOf(false) }
     var menuOpen by remember(gateway) { mutableStateOf(false) }
+    var selectedSettingsProject by remember(client) { mutableStateOf<Project?>(null) }
     var selectedWorktreeProject by remember(client) { mutableStateOf<Project?>(null) }
     var removalOffer by remember(client) { mutableStateOf<org.viosonlee.piweb.api.WorkspaceRemovalOffer?>(null) }
     var removalNotice by remember(client) { mutableStateOf<String?>(null) }
@@ -651,6 +652,9 @@ internal fun ProjectsScreen(
                                 SingleTitle(group.project.name, style = MaterialTheme.typography.titleMedium)
                                 SingleTitle(group.project.path, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                                TextButton(onClick = { selectedSettingsProject = group.project }) {
+                                    Text("项目设置")
+                                }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("工作区", style = MaterialTheme.typography.labelLarge,
                                         modifier = Modifier.weight(1f))
@@ -691,10 +695,19 @@ internal fun ProjectsScreen(
             }
         }
     }
+    selectedSettingsProject?.let { project ->
+        androidx.compose.runtime.key(client, project.id) {
+            org.viosonlee.piweb.ui.ProjectSettingsDialog(
+                client, project, onSaved = { reloadKey++ }, onDismiss = { selectedSettingsProject = null },
+            )
+        }
+    }
     selectedWorktreeProject?.let { project ->
-        org.viosonlee.piweb.ui.WorkspaceWorktreeDialog(
-            client, project, onRefresh = { reloadKey++ }, onDismiss = { selectedWorktreeProject = null },
-        )
+        androidx.compose.runtime.key(client, project.id) {
+            org.viosonlee.piweb.ui.WorkspaceWorktreeDialog(
+                client, project, onRefresh = { reloadKey++ }, onDismiss = { selectedWorktreeProject = null },
+            )
+        }
     }
     removalOffer?.let { offer ->
         org.viosonlee.piweb.ui.WorkspaceRemovalDialog(

@@ -76,7 +76,6 @@ import org.viosonlee.piweb.api.oauthFlow
 import org.viosonlee.piweb.api.packages
 import org.viosonlee.piweb.api.plugins
 import org.viosonlee.piweb.api.projectDirectories
-import org.viosonlee.piweb.api.projectSettingsRaw
 import org.viosonlee.piweb.api.removePackage
 import org.viosonlee.piweb.api.renameMachine
 import org.viosonlee.piweb.api.respondOAuthFlow
@@ -462,7 +461,7 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
     var newName by remember { mutableStateOf("") }
     var createDir by remember { mutableStateOf(false) }
     var closeTarget by remember { mutableStateOf<Project?>(null) }
-    var settingsText by remember { mutableStateOf<String?>(null) }
+    var settingsProject by remember(client) { mutableStateOf<Project?>(null) }
 
     LaunchedEffect(client, reload) {
         loading = true
@@ -488,23 +487,12 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                             SingleTitle(project.name)
                             Text(project.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = {
-                                    scope.launch {
-                                        runCatching { client.projectSettingsRaw(project.id) }
-                                            .onSuccess { settingsText = it.toString(2) }
-                                            .onFailure { error = it.message }
-                                    }
-                                }) { Text("设置") }
+                                OutlinedButton(onClick = { settingsProject = project }) { Text("设置") }
                                 OutlinedButton(onClick = { closeTarget = project }) {
                                     Text("关闭")
                                 }
                             }
                         }
-                    }
-                }
-                if (settingsText != null) {
-                    item {
-                        Text(settingsText ?: "", fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
                 item {
@@ -567,6 +555,11 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
         }
     }
 
+    settingsProject?.let { project ->
+        androidx.compose.runtime.key(client, project.id) {
+            ProjectSettingsDialog(client, project, onSaved = { reload++ }, onDismiss = { settingsProject = null })
+        }
+    }
     closeTarget?.let { target ->
         ConfirmDialog(
             title = "关闭项目",

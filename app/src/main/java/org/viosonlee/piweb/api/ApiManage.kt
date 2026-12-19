@@ -352,23 +352,6 @@ suspend fun PiWebClient.closeProject(projectId: String, machineId: String = "loc
     rawRequest("DELETE", "${machinePrefix(machineId)}/projects/${enc(projectId)}")
 }
 
-/** プロジェクト設定（worktreeFolder 等）を生 JSON で返す。 */
-suspend fun PiWebClient.projectSettingsRaw(
-    projectId: String,
-    machineId: String = "local",
-): JSONObject = JSONObject(
-    rawRequest("GET", "${machinePrefix(machineId)}/projects/${enc(projectId)}/settings"),
-)
-
-suspend fun PiWebClient.updateProjectName(
-    projectId: String,
-    name: String,
-    machineId: String = "local",
-) {
-    val body = JSONObject().put("set", JSONObject().put("name", name))
-    rawRequest("PATCH", "${machinePrefix(machineId)}/projects/${enc(projectId)}", body)
-}
-
 /** 追加ダイアログ用のディレクトリ候補。 */
 suspend fun PiWebClient.projectDirectories(
     query: String,
