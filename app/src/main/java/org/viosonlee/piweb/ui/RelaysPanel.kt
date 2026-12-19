@@ -32,8 +32,14 @@ import kotlinx.coroutines.ensureActive
 import org.viosonlee.piweb.api.*
 
 @Composable
-internal fun WorkspaceRelaysPanel(client: PiWebClient, project: Project, workspace: Workspace, close: () -> Unit) =
-    key(client, project.id, workspace.id, workspace.path) {
+internal fun WorkspaceRelaysPanel(
+    client: PiWebClient,
+    project: Project,
+    workspace: Workspace,
+    linked: RelaySessionIdentity? = null,
+    browseAll: () -> Unit = {},
+    close: () -> Unit,
+) = key(client, project.id, workspace.id, workspace.path, linked?.packetPath) {
         var revision by remember { mutableIntStateOf(0) }
         var api by remember { mutableStateOf<WorkspaceRelays?>(null) }
         var index by remember { mutableStateOf<RelayIndex?>(null) }
@@ -58,7 +64,11 @@ internal fun WorkspaceRelaysPanel(client: PiWebClient, project: Project, workspa
             indexError = null
             try {
                 val source = client.workspaceRelays(project.id, workspace.id)
-                val next = source?.index()
+                val next = when {
+                    source == null -> null
+                    linked == null -> source.index()
+                    else -> RelayIndex(listOf(RelayPacket(linked.relayName, linked.packetPath, null)), false)
+                }
                 currentCoroutineContext().ensureActive()
                 api = source
                 index = next
@@ -86,7 +96,7 @@ internal fun WorkspaceRelaysPanel(client: PiWebClient, project: Project, workspa
             treeBusy = source != null && selected != null
             if (source == null || selected == null) return@LaunchedEffect
             try {
-                val next = source.documents(selected)
+                val next = if (linked == null) source.documents(selected) else source.linkedDocuments(linked)
                 val first = next.files.firstOrNull { it.path == document?.path } ?: next.files.firstOrNull()
                 currentCoroutineContext().ensureActive()
                 if (api !== source || packet?.path != selected.path) return@LaunchedEffect
@@ -101,7 +111,7 @@ internal fun WorkspaceRelaysPanel(client: PiWebClient, project: Project, workspa
                 throw e
             } catch (e: Exception) {
                 if (api !== source || packet?.path != selected.path) return@LaunchedEffect
-                treeError = relayError(e)
+                treeError = if (linked != null && e is MissingRelayPath) "此会话的交接包已不存在" else relayError(e)
             }
             treeBusy = false
         }
@@ -145,10 +155,18 @@ internal fun WorkspaceRelaysPanel(client: PiWebClient, project: Project, workspa
             else if (!refreshing && index == null) RelayMessage("当前机器未启用 Relays 插件")
             else if (!refreshing && selected == null) RelayMessage("当前工作区没有交接文档包")
             if (index?.partial == true) RelayMessage("部分交接文档包未列出")
+            if (linked != null && !refreshing && api != null) {
+                TextButton(onClick = browseAll) { Text("所有交接包") }
+            }
             if (!refreshing && indexError == null && selected != null) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { choosingPacket = true }, modifier = Modifier.weight(1f)) {
-                        Text("交接包：${selected.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (linked == null) {
+                        TextButton(onClick = { choosingPacket = true }, modifier = Modifier.weight(1f)) {
+                            Text("交接包：${selected.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    } else {
+                        Text("交接包：${selected.name}", Modifier.weight(1f).padding(12.dp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     TextButton(onClick = { showingContents = !showingContents }, enabled = listing != null) {
                         Text(if (showingContents) "正文" else "目录")

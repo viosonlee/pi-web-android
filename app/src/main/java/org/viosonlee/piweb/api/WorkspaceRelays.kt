@@ -62,7 +62,13 @@ internal class WorkspaceRelays(private val client: PiWebClient, projectId: Strin
 
     suspend fun documents(packet: RelayPacket): RelayDocuments {
         require(childPath(RELAY_ROOT, packet.name) == packet.path)
-        val root = listing(packet.path)
+        return documentsAt(packet.path)
+    }
+
+    suspend fun linkedDocuments(identity: RelaySessionIdentity): RelayDocuments = documentsAt(identity.packetPath)
+
+    private suspend fun documentsAt(path: String): RelayDocuments {
+        val root = listing(path)
         var partial = root.partial
         var files = 0
         var directories = 0

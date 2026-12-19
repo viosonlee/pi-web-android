@@ -33,12 +33,20 @@ internal fun SessionsScreen(
     onOpenScheduledConversation: ((ResolvedScheduledConversation) -> Unit)? = null,
 ) = key(client, project.id, workspace.id, workspace.path) {
     var panel by remember { mutableStateOf<String?>(null) }
+    var linkedRelay by remember { mutableStateOf<RelaySessionIdentity?>(null) }
+    var section by remember { mutableStateOf(CatalogSection.CURRENT) }
     when (panel) {
-        "relays" -> WorkspaceRelaysPanel(client, project, workspace) { panel = null }
+        "relays" -> WorkspaceRelaysPanel(client, project, workspace, linkedRelay, { linkedRelay = null }) {
+            panel = null
+            linkedRelay = null
+        }
         "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
         "scheduled" -> SchedulePanel(client, workspace, onOpenScheduledConversation) { panel = null }
         else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
-            onOpenFiles, onOpenTerminal, onOpenGit) { panel = it }
+            onOpenFiles, onOpenTerminal, onOpenGit, section, { section = it }, { relay ->
+                linkedRelay = relay
+                panel = "relays"
+            }) { panel = it }
     }
 }
 
@@ -64,12 +72,16 @@ private fun ScopedSessionsScreen(
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenGit: (() -> Unit)?,
+    section: CatalogSection,
+    onSection: (CatalogSection) -> Unit,
+    onLinkedRelay: (RelaySessionIdentity) -> Unit,
     panel: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(true) }
-    var section by remember { mutableStateOf(CatalogSection.CURRENT) }
     var rows by remember { mutableStateOf(emptyList<CatalogSession>()) }
+    var relaysEnabled by remember { mutableStateOf(false) }
+    var relayProbe by remember { mutableStateOf<Any?>(null) }
     var pins by remember { mutableStateOf<CatalogPins?>(null) }
     var unread by remember { mutableStateOf<CatalogUnread?>(null) }
     var selection by remember { mutableStateOf<CatalogSelection?>(null) }
@@ -88,9 +100,19 @@ private fun ScopedSessionsScreen(
     suspend fun refresh() = coroutineScope {
         val nextPins = async { catalogOptional { client.sessionCatalogPins(project.id, workspace.id) } }
         val nextUnread = async { catalogOptional { client.sessionUnreadCatalog() } }
-        installRows(client.sessionCatalog(workspace.path))
+        relaysEnabled = false
+        relayProbe = null
+        val nextRows = client.sessionCatalog(workspace.path)
+        installRows(nextRows)
+        if (nextRows.any { it.relay != null && it.info.cwd == workspace.path }) relayProbe = Any()
         pins = nextPins.await()
         unread = nextUnread.await()
+    }
+
+    LaunchedEffect(relayProbe) {
+        val probe = relayProbe ?: return@LaunchedEffect
+        val enabled = catalogOptional { client.workspaceRelays(project.id, workspace.id) } != null
+        if (relayProbe === probe) relaysEnabled = enabled
     }
 
     suspend fun runAction(action: suspend () -> Unit) {
@@ -223,7 +245,7 @@ private fun ScopedSessionsScreen(
                     CatalogSection.entries.forEach { tab ->
                         Tab(selected = section == tab, enabled = !busy, onClick = {
                             if (section != tab) {
-                                section = tab
+                                onSection(tab)
                                 menu = null
                                 selection = null
                             }
@@ -315,6 +337,12 @@ private fun ScopedSessionsScreen(
                                 ).joinToString(" · ")
                                 SingleTitle(details, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                                val relay = row.relay
+                                if (relaysEnabled && relay != null && session.cwd == workspace.path && currentSelection == null) {
+                                    TextButton(enabled = !busy, onClick = { onLinkedRelay(relay) }) {
+                                        SingleTitle("交接包：${relay.relayName} · ${relay.leg}", scroll = false)
+                                    }
+                                }
                             }
                             if (currentSelection == null) Box {
                                 IconButton(enabled = !busy, onClick = { menu = row.key }) {

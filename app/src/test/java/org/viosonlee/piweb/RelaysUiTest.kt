@@ -92,13 +92,93 @@ class RelaysUiTest {
         }
     }
 
-    private fun open(server: MockWebServer) {
+    @Test fun currentAndArchivedLabelsOpenOnlyTheirExactWorkspacePackAndPreserveTheTab() {
+        val current = "handoffs/%2e%2e + # 中"
+        val archived = "history/归档包"
+        val opened = AtomicInteger()
+        fixture(true, sessions = JSONArray(listOf(
+            session("Current", current), session("Archived", archived, archived = true),
+            session("Foreign", "handoffs/其他工作区", cwd = "/another"),
+            session("Invalid", "~/invalid"),
+        )), linkedPackets = setOf(current, archived)) { server, requests ->
+            openSessions(server) { opened.incrementAndGet() }
+            await("交接包：%2e%2e + # 中 · L1")
+            ui.onNodeWithText("交接包：其他工作区 · L1").assertDoesNotExist()
+            ui.onNodeWithText("交接包：invalid · L1").assertDoesNotExist()
+            ui.onNodeWithText("交接包：%2e%2e + # 中 · L1").performClick()
+            await("Linked fixture: $current")
+            ui.onNodeWithContentDescription("刷新").performClick()
+            ui.waitUntil(10000) { requests.count { it.requestUrl?.queryParameter("path") == "$current/status.md" } == 2 }
+            await("Linked fixture: $current")
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.waitUntil(10000) { ui.onAllNodes(hasText("已归档") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("已归档").performClick()
+            await("交接包：归档包 · L1")
+            ui.onNodeWithText("交接包：归档包 · L1").performClick()
+            await("Linked fixture: $archived")
+            ui.onNodeWithContentDescription("返回").performClick()
+            await("交接包：归档包 · L1")
+            assertEquals(0, opened.get())
+            val files = requests.filter { it.requestUrl?.queryParameter("path") != null }
+            assertTrue(requests.all { it.method == "GET" })
+            assertEquals(listOf(current, "$current/status.md", current, "$current/status.md", archived, "$archived/status.md"),
+                files.map { it.requestUrl?.queryParameter("path") })
+            assertTrue(files.all { it.requestUrl?.encodedPath?.startsWith("/api/machines/fixture-machine/projects/p/workspaces/w/") == true })
+            render {}
+        }
+    }
+
+    @Test fun missingExactPacketStaysMissingUntilTheUserChoosesToBrowseAll() {
+        fixture(true, sessions = JSONArray(listOf(session("Gone", "history/gone")))) { server, requests ->
+            openSessions(server)
+            await("交接包：gone · L1")
+            ui.onNodeWithText("交接包：gone · L1").performClick()
+            await("此会话的交接包已不存在")
+            assertEquals(listOf("history/gone"), requests.mapNotNull { it.requestUrl?.queryParameter("path") })
+            ui.onNodeWithText("所有交接包").performClick()
+            await("Status for packet 7")
+            assertEquals(1, requests.count { it.requestUrl?.queryParameter("path") == ".pi-web/relays" })
+            render {}
+        }
+    }
+
+    @Test fun linkRechecksPluginBeforeAnyFilesAndAnAlreadyDisabledPluginShowsNoLabel() {
+        val rows = JSONArray(listOf(session("Target", "docs/target")))
+        fixture(true, sessions = rows, disableAfterFirstManifest = true) { server, requests ->
+            openSessions(server)
+            await("交接包：target · L1")
+            ui.onNodeWithText("交接包：target · L1").performClick()
+            await("当前机器未启用 Relays 插件")
+            assertEquals(2, requests.count { it.requestUrl?.encodedPath?.endsWith("/manifest.json") == true })
+            assertFalse(requests.any { it.requestUrl?.queryParameter("path") != null })
+            render {}
+        }
+        fixture(false, sessions = rows) { server, requests ->
+            openSessions(server)
+            await("Target")
+            ui.waitUntil(10000) { requests.any { it.requestUrl?.encodedPath?.endsWith("/manifest.json") == true } }
+            ui.onNodeWithText("交接包：target · L1").assertDoesNotExist()
+            assertFalse(requests.any { it.requestUrl?.queryParameter("path") != null })
+            render {}
+        }
+    }
+
+    private fun session(id: String, path: String, archived: Boolean = false, cwd: String = "/p") =
+        JSONObject().put("id", id).put("name", id).put("cwd", cwd).put("archived", archived)
+            .put("metadata", JSONObject().put("@jmfederico/pi-relay", JSONObject().put("version", 1)
+                .put("packetPath", path).put("relayName", path.substringAfterLast('/')).put("leg", "L1")))
+
+    private fun openSessions(server: MockWebServer, onSession: () -> Unit = {}) {
         val project = Project("p", "项目", "/p")
         val workspace = Workspace("w", "p", "/p", "main", true)
         val client = PiWebClient(ServerProfile("fixture", server.url("/").toString(), "fixture-cookie"))
             .forMachine("fixture-machine")
-        render { SessionsScreen(client, project, workspace, {}, {}, {}, {}, {}) }
+        render { SessionsScreen(client, project, workspace, {}, { onSession() }, {}, {}, {}) }
         ui.waitUntil(10000) { ui.onAllNodes(hasContentDescription("工作区选项") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun open(server: MockWebServer) {
+        openSessions(server)
         ui.onNodeWithContentDescription("工作区选项").performClick()
         ui.onNodeWithText("交接文档（Relays）").performClick()
     }
@@ -107,11 +187,15 @@ class RelaysUiTest {
         enabled: Boolean,
         releaseStatus: CountDownLatch? = null,
         servedStatus: CountDownLatch? = null,
+        sessions: JSONArray = JSONArray(),
+        linkedPackets: Set<String> = emptySet(),
+        disableAfterFirstManifest: Boolean = false,
         test: (MockWebServer, List<RecordedRequest>) -> Unit,
     ) =
         MockWebServer().use { server ->
             val requests = CopyOnWriteArrayList<RecordedRequest>()
             val logReads = AtomicInteger()
+            val manifestReads = AtomicInteger()
             val root = ".pi-web/relays"
             val packet = "$root/packet 7"
             val prefix = "/api/machines/fixture-machine"
@@ -121,13 +205,17 @@ class RelaysUiTest {
                     val url = request.requestUrl!!
                     val path = url.queryParameter("path")
                     return when (url.encodedPath) {
-                        "$prefix/sessions" -> MockResponse().setBody("[]")
-                        "$prefix/pi-web-plugins/manifest.json" ->
-                            MockResponse().setBody(if (enabled) """{"plugins":[{"id":"relays"}]}""" else """{"plugins":[]}""")
+                        "$prefix/sessions" -> MockResponse().setBody(sessions.toString())
+                        "$prefix/pi-web-plugins/manifest.json" -> {
+                            val count = manifestReads.incrementAndGet()
+                            MockResponse().setBody(if (enabled && (!disableAfterFirstManifest || count == 1))
+                                """{"plugins":[{"id":"relays"}]}""" else """{"plugins":[]}""")
+                        }
                         "$prefix/projects/p/workspaces/w/tree" -> when (path) {
                             root -> tree(root, item(root, "packet 7", "directory"))
                             packet -> tree(packet, item(packet, "log.md", "file"), item(packet, "status.md", "file"))
-                            else -> MockResponse().setResponseCode(400)
+                            else -> if (path != null && path in linkedPackets) tree(path, item(path, "status.md", "file"))
+                                else MockResponse().setResponseCode(400).setBody("""{"error":"Path does not exist"}""")
                         }
                         "$prefix/projects/p/workspaces/w/file" -> when (path) {
                             "$packet/status.md" -> {
@@ -136,7 +224,11 @@ class RelaysUiTest {
                                 body(path, "Status for packet 7")
                             }
                             "$packet/log.md" -> body(path, "Log body ${logReads.incrementAndGet()}")
-                            else -> MockResponse().setResponseCode(400)
+                            else -> {
+                                val parent = path?.removeSuffix("/status.md")
+                                if (path != null && parent in linkedPackets) body(path, "Linked fixture: $parent")
+                                else MockResponse().setResponseCode(400)
+                            }
                         }
                         else -> MockResponse().setResponseCode(404)
                     }

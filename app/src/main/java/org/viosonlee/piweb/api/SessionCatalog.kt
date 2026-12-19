@@ -14,6 +14,7 @@ internal data class CatalogSession(
     val persisted: Boolean,
     val agentSubsession: Boolean,
     val parentSessionPath: String?,
+    val relay: RelaySessionIdentity? = null,
 ) {
     val key get() = CatalogSessionKey(info.id, info.cwd)
     val canArchive get() = persisted && !info.archived
@@ -55,6 +56,7 @@ internal fun parseCatalogSession(json: JSONObject): CatalogSession = CatalogSess
     json.opt("persisted") == true,
     json.opt("agentSubsession") == true,
     (json.opt("parentSessionPath") as? String)?.takeIf(String::isNotBlank),
+    RelaySessionIdentity.fromMetadata(json.optJSONObject("metadata")),
 )
 
 internal fun catalogBulkPayload(targets: List<CatalogSessionKey>): JSONObject {
