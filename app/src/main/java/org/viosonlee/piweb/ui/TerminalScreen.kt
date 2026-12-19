@@ -39,8 +39,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -89,8 +92,18 @@ fun TerminalScreen(
     var replacingOutput by remember(api) { mutableStateOf(false) }
     var geometry by remember(api) { mutableStateOf(TerminalGeometry.Unmeasured) }
     val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("terminal-ui", 0) }
+    var softKeyPreference by remember(preferences) {
+        mutableStateOf<Boolean?>(if (preferences.contains("soft-keys")) preferences.getBoolean("soft-keys", true) else null)
+    }
+    val showSoftKeys = softKeyPreference ?: (LocalConfiguration.current.screenWidthDp <= 760)
+    var copySnapshot by remember(api) { mutableStateOf<TerminalCopySnapshot?>(null) }
+    var copyRevision by remember(api) { mutableStateOf(0) }
     val vt = remember(api) {
-        RemoteVtTerminal(TerminalGeometry.Unmeasured) { reply -> connection?.takeIf { it.isReady }?.sendInput(reply) }
+        RemoteVtTerminal(TerminalGeometry.Unmeasured) { reply ->
+            // As on the Web, copy mode is inert even for renderer-generated replies.
+            if (copySnapshot == null) connection?.takeIf { it.isReady }?.sendInput(reply)
+        }
     }
 
     val attachEpoch = remember(api) { UiRequestEpoch() }
@@ -114,6 +127,7 @@ fun TerminalScreen(
         backoff.reset()
         replacingOutput = false
         draft = ""
+        copySnapshot = null
         vt.reset()
         status = null
         error = null
@@ -127,7 +141,23 @@ fun TerminalScreen(
         onBack()
     }
 
-    BackHandler { leave() }
+    fun back() {
+        if (copySnapshot != null) copySnapshot = null else leave()
+    }
+
+    fun refreshCopy() {
+        copySnapshot = vt.copySnapshot()
+        copyRevision++
+    }
+
+    fun copyAll(snapshot: TerminalCopySnapshot) {
+        val text = snapshot.text
+        if (text.length > MAX_TERMINAL_COPY) error = "终端输出过长，可长按选择一部分复制"
+        else if (text.isNotEmpty()) context.getSystemService(ClipboardManager::class.java)
+            ?.setPrimaryClip(ClipData.newPlainText("终端输出", text))
+    }
+
+    BackHandler { back() }
 
     suspend fun refreshList(isCurrent: () -> Boolean = { true }) {
         val ticket = listEpoch.advance()
@@ -337,7 +367,10 @@ fun TerminalScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        MobileHeader("终端", workspacePath, ::leave) {
+        MobileHeader("终端", workspacePath, ::back) {
+            if (copySnapshot == null) TextButton(enabled = selectedId != null, onClick = ::refreshCopy) {
+                Text("选择复制", fontSize = 12.sp)
+            }
             ReloadButton(!changing) { scope.launch { refreshList() } }
             IconButton(enabled = !changing, onClick = ::createTerminal) { Icon(Icons.Rounded.Add, "新建终端") }
         }
@@ -402,9 +435,33 @@ fun TerminalScreen(
             )
         }
 
-        status?.let { Text(it, fontSize = 12.sp) }
+        val terminalIsRunning = current?.exited == false
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(status.orEmpty(), Modifier.weight(1f), fontSize = 12.sp)
+            if (terminalIsRunning && copySnapshot == null) {
+                TextButton(onClick = {
+                    val enabled = !showSoftKeys
+                    softKeyPreference = enabled
+                    preferences.edit().putBoolean("soft-keys", enabled).apply()
+                }) { Text(if (showSoftKeys) "隐藏软键" else "显示软键", fontSize = 12.sp) }
+                TextButton(onClick = {
+                    invalidateConnection()
+                    backoff.reset()
+                    api.refreshRevisionOnNextAttach()
+                    replacingOutput = true
+                    attachKey++
+                }) { Text("重新连接", fontSize = 12.sp) }
+            }
+        }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        }
+
+        val frozen = copySnapshot
+        if (frozen != null) {
+            TerminalCopyView(frozen, copyRevision, ::refreshCopy, { copyAll(frozen) }, { copySnapshot = null },
+                Modifier.weight(1f).fillMaxWidth())
+            return@Column
         }
 
         val renderer = rememberRemoteVtRenderer()
@@ -426,43 +483,19 @@ fun TerminalScreen(
 
         HorizontalDivider()
 
-        // 制御キー行
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val keys = listOf(
-                "Ctrl-C" to "\u0003",
-                "Ctrl-D" to "\u0004",
-                "Ctrl-Z" to "\u001A",
-                "Ctrl-L" to "\u000C",
-                "Tab" to "\t",
-                "Esc" to "\u001B",
-                "↑" to "\u001B[A",
-                "↓" to "\u001B[B",
-                "←" to "\u001B[D",
-                "→" to "\u001B[C",
-            )
-            OutlinedButton(onClick = {
-                val text = vt.copyText()
-                if (text.length > MAX_TERMINAL_COPY) error = "终端输出过长，不能一次复制"
-                else if (text.isNotEmpty()) context.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText("终端输出", text))
-            }) { Text("复制终端", fontSize = 12.sp) }
-            keys.forEach { (label, sequence) ->
-                OutlinedButton(onClick = { connection?.sendInput(vt.keySequence(sequence)) }, enabled = connection?.isReady == true) {
-                    Text(label, fontSize = 12.sp)
+        if (terminalIsRunning && showSoftKeys) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TerminalSoftKey.entries.forEach { key ->
+                    OutlinedButton(
+                        onClick = { connection?.sendInput(key.sequence(vt.emulator.isCursorKeysApplicationMode)) },
+                        enabled = connection?.isReady == true,
+                        modifier = Modifier.semantics { contentDescription = key.description },
+                    ) { Text(key.label, fontSize = 12.sp) }
                 }
             }
-            OutlinedButton(enabled = terminals.any { it.id == selectedId && !it.exited }, onClick = {
-                invalidateConnection()
-                backoff.reset()
-                api.refreshRevisionOnNextAttach()
-                replacingOutput = true
-                attachKey++
-            }) { Text("重新连接", fontSize = 12.sp) }
-
         }
 
         Row(

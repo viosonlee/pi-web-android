@@ -1,7 +1,7 @@
 # Native terminal engine: parity investigation
 
 The Android terminal uses a native VT engine and draws the active buffer on an Android Canvas.
-This is not full terminal parity: selection handles, keyboard/IME parity, and broader device checks remain.
+This is not full terminal parity: styled copy snapshots, direct keyboard/IME parity, and broader device checks remain.
 The pinned Web client uses [xterm.js 6.0.0 and Fit 0.11.0](https://github.com/jmfederico/pi-web/blob/v1.202612.4/package-lock.json).
 
 ## What was verified
@@ -22,6 +22,6 @@ The [Termux maintainer's licensing note](https://github.com/termux/termux-app/di
 
 ## Remaining work
 
-- Continue matching the full keyboard map and input modes. Test wide/combining symbols, accessibility, selection handles, wrapping, and copy against upstream fixtures.
+- The frozen text snapshot supports native selection and explicit Copy All/Refresh/Done, and the mobile toolbar exposes the original key set. Continue matching styled copies and full keyboard/IME inputs; verify selection handles/accessibility on a disposable Android environment.
 - Keep clipboard and navigation explicit. Android already ignores remote OSC clipboard requests and suppresses renderer replies during replay; retain these boundaries.
 - Exercise real Android IME, rotation, font scale, and long sessions on a disposable emulator before assigning any phone-only acceptance checks. See [terminal parity gates](../TESTING.md#terminal-parity-gates).

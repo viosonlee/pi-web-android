@@ -1,5 +1,6 @@
 package org.viosonlee.piweb
 
+import android.content.ClipboardManager
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.assertIsEnabled
@@ -117,6 +118,47 @@ class TerminalReconnectUiTest {
             waitText("已结束")
             assertEquals(2, listed.get())
             assertEquals(1, opened.get())
+            dispose()
+        }
+    }
+
+    @Test fun copyViewFreezesOutputUntilRefreshAndCopiesOnlyTheSnapshot() {
+        MockWebServer().use { server ->
+            val sockets = LinkedBlockingQueue<WebSocket>()
+            val replies = LinkedBlockingQueue<String>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.pathSegments?.last()) {
+                    "manifest.json" -> manifest()
+                    "terminal.list" -> terminalList(false)
+                    "terminal.attach" -> socket(onOpen = { sockets.add(it) }, onFrame = { webSocket, frame ->
+                        if (frame.optString("kind") == "open") {
+                            webSocket.send(READY)
+                            webSocket.send(output("copy-frozen"))
+                        } else if (frame.optString("kind") == "data") {
+                            val data = frame.getJSONObject("data")
+                            if (data.optString("type") == "input") replies.add(data.getString("data"))
+                        }
+                    })
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            render(server)
+            waitText("copy-frozen")
+            ui.onNodeWithText("选择复制").performClick()
+            waitText("复制全部")
+            val socket = checkNotNull(sockets.poll(2, TimeUnit.SECONDS))
+            socket.send(output("-live\u001b[6n"))
+            assertNull(replies.poll(350, TimeUnit.MILLISECONDS))
+            ui.onNodeWithText("复制全部").performClick()
+            val clipboard = ui.activity.getSystemService(ClipboardManager::class.java)
+            assertEquals("copy-frozen", clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
+            ui.onNodeWithText("刷新快照").performClick()
+            waitText("copy-frozen-live")
+            ui.onNodeWithText("完成复制").performClick()
+            waitText("选择复制")
+            waitText("copy-frozen-live")
+            socket.send(output("\u001b[6n"))
+            assertTrue(checkNotNull(replies.poll(2, TimeUnit.SECONDS)).endsWith("R"))
             dispose()
         }
     }

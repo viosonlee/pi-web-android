@@ -14,6 +14,7 @@ internal class RemoteVtTerminal(initial: TerminalGeometry, private val reply: (S
     private var geometry = initial
     private var processingReplay = false
     private var repliesAllowed = false
+    private val unicode = TerminalUnicodeChunks()
     private val client = object : RemoteTerminalClient {}
     private val output = object : TerminalOutput() {
         override fun write(data: ByteArray, offset: Int, count: Int) {
@@ -37,6 +38,7 @@ internal class RemoteVtTerminal(initial: TerminalGeometry, private val reply: (S
         processingReplay = false
         repliesAllowed = false
         topRow = 0
+        unicode.reset()
         emulator = create()
         displayRevision++
     }
@@ -54,7 +56,9 @@ internal class RemoteVtTerminal(initial: TerminalGeometry, private val reply: (S
         if (frame is TerminalOutputFrame.Replay) processingReplay = true
         repliesAllowed = connected && !processingReplay
         try {
-            val bytes = frame.data.encodeToByteArray()
+            val replay = frame is TerminalOutputFrame.Replay
+            val bytes = unicode.decode(frame.data, replay, frame is TerminalOutputFrame.Replay && frame.complete)
+                .encodeToByteArray()
             emulator.append(bytes, bytes.size)
         } finally {
             if (frame is TerminalOutputFrame.Replay && frame.complete) processingReplay = false
@@ -81,9 +85,15 @@ internal class RemoteVtTerminal(initial: TerminalGeometry, private val reply: (S
     fun visibleText(): String = emulator.screen
         .getSelectedText(0, topRow, geometry.cols, topRow + geometry.rows - 1, false).trimEnd()
 
-    fun copyText(): String = emulator.screen.getSelectedText(
-        0, -emulator.screen.activeTranscriptRows, geometry.cols, geometry.rows - 1, true, false,
-    ).trimEnd()
+    fun copySnapshot(): TerminalCopySnapshot {
+        val screen = emulator.screen
+        return terminalCopySnapshot(-screen.activeTranscriptRows, geometry.rows - 1, emulator.cursorRow, topRow,
+            textAt = { row -> screen.getSelectedText(0, row, geometry.cols - 1, row, false, false) },
+            wrapsToNext = screen::getLineWrap,
+        )
+    }
+
+    fun copyText(): String = copySnapshot().text
 
     private fun clampScroll() { topRow = topRow.coerceIn(-emulator.screen.activeTranscriptRows, 0) }
 

@@ -69,5 +69,14 @@ class RemoteVtTerminalTest {
         assertEquals("\u001b[A", terminal.keySequence("\u001b[A"))
     }
 
+    @Test fun canvasBufferPreservesWideAndCombiningTextAcrossOutputFrames() {
+        val terminal = RemoteVtTerminal(TerminalGeometry(20, 3)) {}
+        terminal.live("中\ud83d")
+        terminal.live("\ude00e")
+        terminal.live("\u0301  tail")
+        assertEquals("中😀e\u0301  tail", terminal.visibleText())
+        assertEquals("中😀e\u0301  tail", terminal.copyText())
+    }
+
     private fun RemoteVtTerminal.live(text: String) = append(TerminalOutputFrame.Live(text), connected = true)
 }
