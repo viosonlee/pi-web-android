@@ -50,8 +50,12 @@ import kotlinx.coroutines.withContext
 import org.viosonlee.piweb.api.*
 
 private data class PickedUpload(val uri: Uri, val suggestedName: String, val size: Long?)
-private data class UploadReview(val directory: String, val files: List<PickedUpload>)
-private data class OverwriteUploadReview(val directory: String, val count: Int, val batch: WorkspaceUploadBatch)
+private data class UploadReview(val directory: String, val files: List<PickedUpload>, val navigationToken: Long)
+private data class ActiveUpload(val batch: WorkspaceUploadBatch, val navigationToken: Long)
+private data class OverwriteUploadReview(val directory: String, val count: Int, val upload: ActiveUpload)
+
+private fun uploadDirectoryLabel(directory: String): String =
+    if (directory.isEmpty()) "工作区根目录（/）" else "相对路径：$directory"
 
 internal fun workspaceUploadSelection(uris: List<Uri>): List<Uri> =
     uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
@@ -82,28 +86,31 @@ internal fun workspaceUploadControl(
     projectId: String,
     workspaceId: String,
     uploadsFolder: String?,
+    navigationEpoch: UiRequestEpoch,
     onRefresh: (String) -> Unit,
+    onReveal: (String) -> Unit,
 ): WorkspaceUploadControl {
     val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
     val refresh by rememberUpdatedState(onRefresh)
-    var pickerPending by remember { mutableStateOf(false) }
+    val reveal by rememberUpdatedState(onReveal)
+    var pickerToken by remember { mutableStateOf<Long?>(null) }
     var pickerPreference by remember { mutableStateOf<String?>(null) }
     var readingMetadata by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<UploadReview?>(null) }
     var overwriteReview by remember { mutableStateOf<OverwriteUploadReview?>(null) }
-    var active by remember { mutableStateOf<WorkspaceUploadBatch?>(null) }
+    var active by remember { mutableStateOf<ActiveUpload?>(null) }
     var running by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
     var transferJob by remember { mutableStateOf<Job?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val pending = pickerPending
+        val navigationToken = pickerToken
         val preference = pickerPreference
-        pickerPending = false
+        pickerToken = null
         pickerPreference = null
         val files = workspaceUploadSelection(uris)
-        if (pending && uris.isNotEmpty()) {
+        if (navigationToken != null && uris.isNotEmpty()) {
             if (files.isEmpty()) notice = "请选择设备文件"
             else {
                 readingMetadata = true
@@ -114,7 +121,7 @@ internal fun workspaceUploadControl(
                             UploadReview(suggestedDirectory, files.map { uri ->
                                 currentCoroutineContext().ensureActive()
                                 describePick(resolver, uri)
-                            })
+                            }, navigationToken)
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -128,21 +135,21 @@ internal fun workspaceUploadControl(
         }
     }
 
-    fun startBatch(batch: WorkspaceUploadBatch, directory: String) {
+    fun startBatch(upload: ActiveUpload, directory: String) {
         if (active != null || !scope.isActive) return
         review = null
         overwriteReview = null
         notice = null
-        active = batch
+        active = upload
         running = true
         cancelling = false
         val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                batch.run()
+                upload.batch.run()
             } finally {
                 running = false
                 transferJob = null
-                if (scope.isActive) refresh(directory)
+                if (scope.isActive && navigationEpoch.current(upload.navigationToken)) refresh(directory)
             }
         }
         transferJob = job.takeIf { it.isActive }
@@ -170,9 +177,7 @@ internal fun workspaceUploadControl(
                                 onValueChange = { directory = it },
                                 label = { Text("目标目录") },
                                 supportingText = {
-                                    val actual = confirmedDirectory?.let {
-                                        if (it.isEmpty()) "工作区根目录" else it
-                                    }
+                                    val actual = confirmedDirectory?.let(::uploadDirectoryLabel)
                                     val mode = if (overwrite) "覆盖同名文件需再次确认" else "不覆盖同名文件"
                                     Text(actual?.let { "实际目录：$it；$mode" }
                                         ?: "工作区相对路径，留空为根目录；$mode")
@@ -227,8 +232,9 @@ internal fun workspaceUploadControl(
                                     resolver.openInputStream(file.uri) ?: throw java.io.IOException("无法打开所选文件")
                                 }
                             }, createDirs = createDirs, overwrite = overwrite)
-                        if (overwrite) overwriteReview = OverwriteUploadReview(confirmedDirectory, selected.files.size, batch)
-                        else startBatch(batch, confirmedDirectory)
+                        val upload = ActiveUpload(batch, selected.navigationToken)
+                        if (overwrite) overwriteReview = OverwriteUploadReview(confirmedDirectory, selected.files.size, upload)
+                        else startBatch(upload, confirmedDirectory)
                     }
                 }) { Text(if (overwrite) "下一步" else "上传") }
             },
@@ -247,21 +253,23 @@ internal fun workspaceUploadControl(
                     modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("工作区内的目标目录：${pending.directory.ifEmpty { "工作区根目录" }}")
+                    Text("工作区内的目标目录：${uploadDirectoryLabel(pending.directory)}")
                     Text("本批 ${pending.count} 个文件；同名文件可能被替换。")
                     Text("如果同名项是符号链接，可能覆盖同一工作区内其他目录中的文件。")
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    if (overwriteReview === pending) startBatch(pending.batch, pending.directory)
+                    if (overwriteReview === pending) startBatch(pending.upload, pending.directory)
                 }) { Text("确认并上传") }
             },
             dismissButton = { TextButton(onClick = ::returnToReview) { Text("返回检查") } },
         )
     }
-    active?.let { batch ->
-        val rows by batch.rows.collectAsState()
+    active?.let { upload ->
+        val rows by upload.batch.rows.collectAsState()
+        val firstSavedPath = rows.firstNotNullOfOrNull { row -> row.savedPath }
+        val showReveal = !running && firstSavedPath != null && navigationEpoch.current(upload.navigationToken)
         fun closeResults() {
             notice = "已保存 ${rows.count { it.state == WorkspaceUploadState.SAVED }} / ${rows.size} 个文件"
             active = null
@@ -305,22 +313,33 @@ internal fun workspaceUploadControl(
                     cancelling = true
                     transferJob?.cancel()
                 }) { Text("取消上传") }
-                else TextButton(onClick = ::closeResults) { Text("完成") }
+                else if (showReveal && firstSavedPath != null) {
+                    TextButton(onClick = {
+                        if (!running && active === upload && scope.isActive &&
+                            navigationEpoch.current(upload.navigationToken)) {
+                            closeResults()
+                            reveal(firstSavedPath)
+                        }
+                    }) { Text("查看首个已保存文件") }
+                } else TextButton(onClick = ::closeResults) { Text("完成") }
+            },
+            dismissButton = {
+                if (showReveal) TextButton(onClick = ::closeResults) { Text("完成") }
             },
         )
     }
 
-    val canChoose = !pickerPending && !readingMetadata && review == null && overwriteReview == null && active == null
+    val canChoose = pickerToken == null && !readingMetadata && review == null && overwriteReview == null && active == null
     val pickerNotice = if (readingMetadata) "正在读取上传设置和所选文件…" else notice
     return WorkspaceUploadControl(canChoose, pickerNotice) {
         if (canChoose) {
             notice = null
             pickerPreference = uploadsFolder
-            pickerPending = true
+            pickerToken = navigationEpoch.token()
             try {
                 launcher.launch(arrayOf("*/*"))
             } catch (_: Exception) {
-                pickerPending = false
+                pickerToken = null
                 pickerPreference = null
                 notice = "无法打开系统文件选择器"
             }

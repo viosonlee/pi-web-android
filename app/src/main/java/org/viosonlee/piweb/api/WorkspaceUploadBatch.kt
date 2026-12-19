@@ -16,6 +16,7 @@ internal data class WorkspaceUploadRow(
     val state: WorkspaceUploadState,
     val progress: WorkspaceUploadProgress,
     val detail: String? = null,
+    val savedPath: String? = null,
 )
 
 internal fun uploadBatchDestinations(directory: String, names: List<String>): List<String> {
@@ -54,14 +55,14 @@ internal class WorkspaceUploadBatch(
                 current = index
                 change(index) { it.copy(state = WorkspaceUploadState.SENDING) }
                 try {
-                    client.uploadWorkspaceFile(
+                    val savedPath = client.uploadWorkspaceFile(
                         projectId, workspaceId, directory, source.name, source.size, createDirs, overwrite, source.open,
                     ) { progress ->
                         change(index) { row ->
                             if (row.state == WorkspaceUploadState.SENDING) row.copy(progress = progress) else row
                         }
                     }
-                    change(index) { it.copy(state = WorkspaceUploadState.SAVED) }
+                    change(index) { it.copy(state = WorkspaceUploadState.SAVED, savedPath = savedPath) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: PiWebException) {

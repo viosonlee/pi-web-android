@@ -74,7 +74,7 @@ class WorkspaceUploadUiTest {
             await("确认上传 2 个文件")
             ui.onNodeWithText("workspace/preferred", substring = false).assertExists()
             ui.onNode(hasText("目标目录") and hasSetTextAction()).performTextReplacement("   ")
-            ui.onNodeWithText("实际目录：工作区根目录；不覆盖同名文件").assertExists()
+            ui.onNodeWithText("实际目录：工作区根目录（/）；不覆盖同名文件").assertExists()
             assertTrue(requests.none { it.method == "PUT" })
             ui.onNodeWithText("上传", substring = false).performClick()
             await("上传结果")
@@ -157,7 +157,7 @@ class WorkspaceUploadUiTest {
             }
             assertTrue(requests.none { it.method == "PUT" })
             target.performTextReplacement("  Chosen/Quarter  Two  ")
-            ui.onNodeWithText("实际目录：Chosen/Quarter  Two；不覆盖同名文件").assertExists()
+            ui.onNodeWithText("实际目录：相对路径：Chosen/Quarter  Two；不覆盖同名文件").assertExists()
             ui.onNode(hasText("创建缺少的目录") and isToggleable()).assertIsOn().performClick()
             ui.onNodeWithText("上传", substring = false).assertIsEnabled().performClick()
             await("上传结果")
@@ -201,7 +201,7 @@ class WorkspaceUploadUiTest {
             assertTrue(requests.none { it.method == "PUT" })
             ui.onNodeWithText("下一步").performClick()
             await("确认允许覆盖")
-            ui.onNodeWithText("工作区内的目标目录：Reports/Sub").assertExists()
+            ui.onNodeWithText("工作区内的目标目录：相对路径：Reports/Sub").assertExists()
             ui.onNodeWithText("本批 2 个文件；同名文件可能被替换。").assertExists()
             ui.onNodeWithText("如果同名项是符号链接，可能覆盖同一工作区内其他目录中的文件。").assertExists()
             assertTrue(requests.none { it.method == "PUT" })
@@ -227,6 +227,103 @@ class WorkspaceUploadUiTest {
             ui.onNodeWithText("取消", substring = false).performClick()
             assertEquals(2, requests.count { it.method == "PUT" })
             ui.runOnUiThread { ui.activity.setContent {} }
+        }
+    }
+
+    @Test fun uploadResultOpensOnlyFirstConfirmedFileAtItsExactTarget() {
+        val one = registerDocuments()
+        val two = one.buildUpon().appendPath("two").build()
+        val action = "查看首个已保存文件"
+        val target = "Reports/Sub/two.bin"
+        val cancelledTarget = "Cancelled/one.bin"
+        val base = "/api/machines/far/projects/p/workspaces/w"
+        val preview = "这份正文从已保存路径重新读取"
+        val releaseCancelledResponse = java.util.concurrent.CountDownLatch(1)
+        MockWebServer().use { server ->
+            val requests = CopyOnWriteArrayList<RecordedRequest>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests += request
+                    val url = checkNotNull(request.requestUrl)
+                    val path = url.queryParameter("path")
+                    return when (request.method to url.encodedPath) {
+                        "PUT" to "$base/file" -> when (path) {
+                            cancelledTarget -> {
+                                if (!releaseCancelledResponse.await(12, java.util.concurrent.TimeUnit.SECONDS))
+                                    MockResponse().setResponseCode(504)
+                                else MockResponse().setBody("""{"path":"$cancelledTarget","created":true}""")
+                            }
+                            // A successful status alone is not a receipt. This path mismatch must never be followed.
+                            "Reports/Sub/one.bin" -> MockResponse().setBody("""{"path":"Reports/Sub/wrong.bin","created":true}""")
+                            target -> MockResponse().setBody("""{"path":"$target","created":true}""")
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                        "GET" to "$base/file" -> if (path == target) {
+                            MockResponse().setBody("""{"path":"$target","binary":false,"content":"$preview"}""")
+                        } else MockResponse().setResponseCode(404)
+                        "GET" to "$base/tree" -> if (path == "Reports/Sub") {
+                            MockResponse().setBody("""{"path":"Reports/Sub","entries":[{"name":"同目录文件","path":"Reports/Sub/sibling.txt","type":"file"}]}""")
+                        } else MockResponse().setBody("""{"path":"","entries":[],"truncated":false}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            fun fileReads() = requests.filter {
+                it.method == "GET" && it.requestUrl?.encodedPath?.endsWith("/file") == true
+            }
+
+            try {
+                showFiles(server, uploadsFolder = "Reports/Sub")
+                val first = openPicker()
+                ui.runOnUiThread {
+                    shadowOf(ui.activity).receiveResult(first, Activity.RESULT_OK, Intent().setData(one))
+                }
+                await("确认上传 1 个文件")
+                ui.onNode(hasText("目标目录") and hasSetTextAction()).performTextReplacement("Cancelled")
+                ui.onNodeWithText("上传", substring = false).performClick()
+                ui.waitUntil(10000) { requests.any { it.method == "PUT" && it.requestUrl?.queryParameter("path") == cancelledTarget } }
+                ui.onNodeWithText("取消上传").performClick()
+                await("上传结果")
+                ui.onNodeWithText(action).assertDoesNotExist()
+                assertTrue(fileReads().isEmpty())
+                releaseCancelledResponse.countDown()
+                ui.onNodeWithText("完成").performClick()
+
+                val next = openPicker()
+                ui.runOnUiThread {
+                    shadowOf(ui.activity).receiveResult(next, Activity.RESULT_OK, Intent().apply {
+                        clipData = ClipData.newRawUri("fixtures", one).apply { addItem(ClipData.Item(two)) }
+                    })
+                }
+                await("确认上传 2 个文件")
+                ui.onNodeWithText("Reports/Sub", substring = false).assertExists()
+                ui.onNodeWithText("上传", substring = false).performClick()
+                await("上传结果")
+                await("已保存")
+                assertTrue(fileReads().isEmpty())
+
+                ui.onNodeWithText(action).assertIsDisplayed().performClick()
+                await(preview)
+                ui.onNodeWithText(preview).assertIsDisplayed()
+                val read = fileReads().single()
+                assertEquals("$base/file", read.requestUrl?.encodedPath)
+                assertEquals(target, read.requestUrl?.queryParameter("path"))
+                ui.onNodeWithContentDescription("返回").performClick()
+                await("同目录文件")
+                ui.onNodeWithText("同目录文件").assertIsDisplayed()
+                assertTrue(requests.any {
+                    it.method == "GET" && it.requestUrl?.encodedPath == "$base/tree" &&
+                        it.requestUrl?.queryParameter("path") == "Reports/Sub"
+                })
+                assertEquals(1, fileReads().size)
+                val writes = requests.filter { it.method == "PUT" }
+                assertEquals(listOf(cancelledTarget, "Reports/Sub/one.bin", target), writes.map { it.requestUrl?.queryParameter("path") })
+                assertTrue(writes.all { it.requestUrl?.encodedPath == "$base/file" && it.requestUrl?.queryParameter("overwrite") == "false" })
+            } finally {
+                releaseCancelledResponse.countDown()
+                ui.runOnUiThread { ui.activity.setContent {} }
+            }
         }
     }
 

@@ -25,6 +25,7 @@ class WorkspaceUploadBatchTest {
             assertEquals(listOf(WorkspaceUploadState.SAVED, WorkspaceUploadState.REJECTED, WorkspaceUploadState.SAVED),
                 batch.rows.value.map { it.state })
             assertTrue(batch.rows.value[1].detail.orEmpty().contains("未覆盖"))
+            assertEquals(listOf("folder/first.bin", null, "folder/third # + %.bin"), batch.rows.value.map { it.savedPath })
             listOf("folder/first.bin", "folder/duplicate.bin", "folder/third # + %.bin").forEachIndexed { i, path ->
                 val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                 val url = request.requestUrl!!
@@ -55,6 +56,7 @@ class WorkspaceUploadBatchTest {
                 running.cancelAndJoin()
                 assertEquals(listOf(WorkspaceUploadState.SAVED, WorkspaceUploadState.UNCONFIRMED,
                     WorkspaceUploadState.NOT_STARTED), batch.rows.value.map { it.state })
+                assertEquals(listOf("folder/a", null, null), batch.rows.value.map { it.savedPath })
                 assertEquals(2, server.requestCount)
             } finally {
                 running.cancelAndJoin()
@@ -76,6 +78,7 @@ class WorkspaceUploadBatchTest {
             batch.run()
             assertEquals(List(6) { WorkspaceUploadState.UNCONFIRMED } + WorkspaceUploadState.SAVED,
                 batch.rows.value.map { it.state })
+            assertEquals(listOf("folder/final"), batch.rows.value.mapNotNull { it.savedPath })
             assertEquals(7, server.requestCount)
             assertEquals(names.map { "folder/$it" }, List(7) {
                 server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.queryParameter("path")

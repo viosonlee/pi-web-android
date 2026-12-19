@@ -73,6 +73,19 @@ fun FilesScreen(
     workspace: Workspace,
     onBack: () -> Unit,
 ) {
+    // A reused composition must not retain the previous workspace folder or preview.
+    key(client, project.id, workspace.id, workspace.path) {
+        WorkspaceFilesScreen(client, project, workspace, onBack)
+    }
+}
+
+@Composable
+private fun WorkspaceFilesScreen(
+    client: PiWebClient,
+    project: Project,
+    workspace: Workspace,
+    onBack: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var currentPath by remember { mutableStateOf("") }
     val entries = remember { mutableStateListOf<FileEntry>() }
@@ -84,7 +97,7 @@ fun FilesScreen(
     var openFile by remember { mutableStateOf<FileContent?>(null) }
     var audioEntry by remember(client, project.id, workspace.id) { mutableStateOf<FileEntry?>(null) }
     var openFilePath by remember { mutableStateOf<String?>(null) }
-    val openEpoch = remember(client, project.id, workspace.id) { UiRequestEpoch() }
+    val openEpoch = remember { UiRequestEpoch() }
     var openJob by remember(openEpoch) { mutableStateOf<Job?>(null) }
 
     DisposableEffect(openEpoch) {
@@ -109,6 +122,30 @@ fun FilesScreen(
             loading = true
         }
         error = null
+    }
+
+    fun openWorkspaceFile(path: String, revealUploaded: Boolean = false) {
+        abandonOpen()
+        val token = openEpoch.token()
+        error = null
+        openJob = scope.launch {
+            try {
+                val content = client.readFile(project.id, workspace.id, path)
+                if (!openEpoch.current(token)) return@launch
+                if (revealUploaded && content.path != path) {
+                    error = "服务器返回了其他文件，无法打开上传结果"
+                } else if (revealUploaded && workspaceAudioMime(path) != null) {
+                    audioEntry = FileEntry(path.substringAfterLast('/'), path, "file", content.size, content.modifiedAt)
+                } else {
+                    openFile = content
+                    openFilePath = path
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (openEpoch.current(token)) error = e.message
+            }
+        }
     }
 
     fun back() {
@@ -207,9 +244,14 @@ fun FilesScreen(
     }
 
     val upload = key(client, project.id, workspace.id, workspace.path) {
-        workspaceUploadControl(client, project.id, workspace.id, workspace.uploadsFolder) { directory ->
-            if (currentPath == directory) reloadKey++
-        }
+        workspaceUploadControl(
+            client, project.id, workspace.id, workspace.uploadsFolder, openEpoch,
+            onRefresh = { directory -> if (currentPath == directory) reloadKey++ },
+            onReveal = { path ->
+                navigateTo(path.substringBeforeLast('/', ""))
+                openWorkspaceFile(path, revealUploaded = true)
+            },
+        )
     }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(project.name, "/$currentPath", ::back) {
@@ -265,22 +307,7 @@ fun FilesScreen(
                                 error = null
                                 audioEntry = entry
                             } else {
-                                abandonOpen()
-                                val token = openEpoch.token()
-                                error = null
-                                openJob = scope.launch {
-                                    try {
-                                        val content = client.readFile(project.id, workspace.id, entry.path)
-                                        if (openEpoch.current(token)) {
-                                            openFile = content
-                                            openFilePath = entry.path
-                                        }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        if (openEpoch.current(token)) error = e.message
-                                    }
-                                }
+                                openWorkspaceFile(entry.path)
                             }
                         },
                     ) {
