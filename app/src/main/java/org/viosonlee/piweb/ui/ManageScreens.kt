@@ -103,7 +103,10 @@ private enum class ManagePage(val title: String) {
 
 @Composable
 fun ManageScreen(client: PiWebClient, projectClient: PiWebClient = client, onBack: () -> Unit) {
-    var page by remember { mutableStateOf(ManagePage.MENU) }
+    var page by remember(client, projectClient) { mutableStateOf(ManagePage.MENU) }
+    var gateway by remember(client, projectClient) { mutableStateOf(false) }
+    val target = if (gateway) client else projectClient
+    androidx.activity.compose.BackHandler(enabled = page != ManagePage.MENU) { page = ManagePage.MENU }
     when (page) {
         ManagePage.MENU -> Column(
             modifier = Modifier.fillMaxSize().padding(16.dp)
@@ -111,6 +114,13 @@ fun ManageScreen(client: PiWebClient, projectClient: PiWebClient = client, onBac
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             MobileHeader("管理", back = onBack)
+            if (projectClient.defaultMachineId != client.defaultMachineId) {
+                Text("管理目标 · ${target.defaultMachineId}", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { gateway = !gateway }) {
+                    Text(if (gateway) "管理当前机器" else "管理网关本机")
+                }
+                Text("远程机器列表由网关管理。其他操作应用于所选目标。", fontSize = 12.sp)
+            }
             for (entry in ManagePage.entries) {
                 if (entry == ManagePage.MENU) continue
                 Card(
@@ -120,14 +130,14 @@ fun ManageScreen(client: PiWebClient, projectClient: PiWebClient = client, onBac
                 }
             }
         }
-        ManagePage.STATUS -> StatusPage(client) { page = ManagePage.MENU }
+        ManagePage.STATUS -> StatusPage(target) { page = ManagePage.MENU }
         ManagePage.MACHINES -> MachinesPage(client) { page = ManagePage.MENU }
-        ManagePage.PROJECTS -> ProjectsManagePage(projectClient) { page = ManagePage.MENU }
-        ManagePage.PLUGINS -> PluginsPage(client) { page = ManagePage.MENU }
-        ManagePage.PACKAGES -> PackagesPage(client) { page = ManagePage.MENU }
-        ManagePage.CONFIG -> ConfigPage(client) { page = ManagePage.MENU }
-        ManagePage.AUTH -> AuthPage(client) { page = ManagePage.MENU }
-        ManagePage.NOTICES -> NoticesPage(client) { page = ManagePage.MENU }
+        ManagePage.PROJECTS -> ProjectsManagePage(target) { page = ManagePage.MENU }
+        ManagePage.PLUGINS -> PluginsPage(target) { page = ManagePage.MENU }
+        ManagePage.PACKAGES -> PackagesPage(target) { page = ManagePage.MENU }
+        ManagePage.CONFIG -> ConfigPage(target) { page = ManagePage.MENU }
+        ManagePage.AUTH -> AuthPage(target) { page = ManagePage.MENU }
+        ManagePage.NOTICES -> NoticesPage(target) { page = ManagePage.MENU }
     }
 }
 
@@ -201,7 +211,10 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
         error = null
         try {
             status = client.serverStatus(refresh = reload > 0)
-            runtimeRaw = runCatching { client.serverRuntimeRaw().toString(2) }.getOrNull()
+            runtimeRaw = runCatching {
+                if (client.defaultMachineId == "local") client.serverRuntimeRaw().toString(2)
+                else client.machineRuntimeRaw(client.defaultMachineId, reload > 0).toString(2)
+            }.getOrNull()
             machineRaw = runCatching { client.machineStatusRaw().toString(2) }.getOrNull()
         } catch (e: Exception) {
             error = e.message
@@ -598,7 +611,11 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
         loading = false
     }
 
+    var pending by remember(client) { mutableStateOf(false) }
     fun togglePlugin(pluginId: String, enabled: Boolean) {
+        if (pending) return
+        pending = true
+        error = null
         scope.launch {
             runCatching {
                 val current = client.config()
@@ -609,10 +626,11 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
                 client.updateConfig(JSONObject().put("plugins", pluginsObject), emptyList())
             }.onSuccess { reload++ }
                 .onFailure { error = it.message }
+            pending = false
         }
     }
 
-    PageScaffold("插件", onBack, onReload = { reload++ }) {
+    PageScaffold("插件 · ${client.defaultMachineId}", onBack, onReload = { if (!pending) reload++ }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
@@ -647,7 +665,7 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
                                     }
                                     Switch(
                                         checked = plugin.enabled,
-                                        enabled = !plugin.required,
+                                        enabled = !pending && !plugin.required,
                                         onCheckedChange = { togglePlugin(plugin.id, it) },
                                     )
                                 }

@@ -307,4 +307,121 @@ class MobileFlowTest {
             ui.waitForIdle()
         }
     }
+    @Test fun workspaceTaskEntryRequiresConfirmationAndOpensOnlyItsTerminal() {
+        MockWebServer().use { server ->
+            val inputs = LinkedBlockingQueue<JSONObject>()
+            val task = """{"version":1,"tasks":[{"id":"build","command":"echo fixture","title":"构建样例","confirm":true}]}"""
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath
+                    if (!path.startsWith("/api/machines/far/")) return MockResponse().setResponseCode(404)
+                    return when (path.substringAfterLast('/')) {
+                        "sessions", "terminal.list-runs" -> MockResponse().setBody("[]")
+                        "manifest.json" -> MockResponse().setBody("""{"plugins":[{"id":"workspace-tasks"},{"id":"pi-web.terminal","backendRevision":"r"}]}""")
+                        "file" -> {
+                            check(request.requestUrl!!.queryParameter("path") == ".pi-web/tasks.json")
+                            MockResponse().setBody(JSONObject().put("content",task).toString())
+                        }
+                        "terminal.run" -> {
+                            check(path.endsWith("/projects/p/workspaces/w/terminal.run"))
+                            inputs.add(JSONObject(request.body.readUtf8()).getJSONObject("input"))
+                            MockResponse().setBody("""{"projectId":"p","workspaceId":"w","terminalId":"job","title":"构建样例","status":"running","id":"r","metadata":{"pi.plugin":"workspace-tasks","task.id":"build"}}""")
+                        }
+                        "terminal.list" -> MockResponse().setBody("""[{"id":"other","name":"无关终端"},{"id":"job","name":"构建终端"}]""")
+                        "terminal.attach" -> socket()
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val gateway = client(server)
+            render { SessionsScreen(gateway, project, workspace, {}, {}, {}, {}, {}) }
+            waitText("还没有会话，点下方按钮开始。")
+            ui.onNodeWithContentDescription("工作区选项").performClick()
+            ui.onNodeWithText("工作区任务").performClick()
+            ui.waitUntil(8000) { ui.onAllNodes(hasText("运行任务") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("运行任务").performClick()
+            ui.onNodeWithText("取消").performClick()
+            assertTrue(inputs.isEmpty())
+            ui.onNodeWithText("运行任务").performClick()
+            ui.onNodeWithText("确认运行").performClick()
+            waitText("构建终端")
+            val body = inputs.remove()
+            assertEquals("echo fixture",body.getString("command"))
+            assertEquals("build",body.getJSONObject("metadata").getString("task.id"))
+            assertTrue(inputs.isEmpty())
+            render {}
+        }
+    }
+
+    @Test fun scheduleEntryLoadsMachineHistoryAndPrompt() {
+        MockWebServer().use { server ->
+            val task = """{"id":"job","name":"每月检查","schedule":{"kind":"cron","expression":"0 8 1 * *"},"timezone":"Asia/Tokyo","projectId":"p","workspaceId":"w","paused":false,"archived":false}"""
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath
+                    if (path.endsWith("/sessions")) return MockResponse().setBody("[]")
+                    if (path.endsWith("/manifest.json")) return MockResponse().setBody("""{"plugins":[{"id":"scheduled-tasks","pairedRequestVersion":1,"backendRevision":"r"}]}""")
+                    if (!path.startsWith("/api/machines/far/paired-plugin-backends/scheduled-tasks/")) return MockResponse().setResponseCode(404)
+                    val body = JSONObject(request.body.readUtf8())
+                    check(body.getString("scope") == "machine")
+                    return when (path.substringAfterLast('/')) {
+                        "overview" -> MockResponse().setBody("""{"tasks":[$task]}""")
+                        "history" -> {
+                            check(body.getJSONObject("input").getString("taskId") == "job")
+                            MockResponse().setBody("""{"executions":[{"id":"e","task":$task,"trigger":"scheduled","createdAt":"2026-09-01T00:00:00Z","status":"completed","latestReport":{"summary":"无异常"}}],"nextOffset":null}""")
+                        }
+                        "execution" -> MockResponse().setBody("""{"task":{"prompt":"检查样本数据"}}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val gateway = client(server)
+            render { SessionsScreen(gateway, project, workspace, {}, {}, {}, {}, {}) }
+            waitText("还没有会话，点下方按钮开始。")
+            ui.onNodeWithContentDescription("工作区选项").performClick()
+            ui.onNodeWithText("定时任务").performClick()
+            waitText("每月检查")
+            ui.onNodeWithText("任务历史").performClick()
+            ui.waitUntil(8000) { ui.onAllNodesWithText("无异常",substring=true).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("无异常",substring=true).assertExists()
+            ui.onNodeWithText("查看提示词").performClick()
+            waitText("检查样本数据")
+            render {}
+        }
+    }
+
+    @Test fun manageMenuKeepsPluginConfigOnSelectedMachineAndAllowsGateway() {
+        MockWebServer().use { server ->
+            val patch = LinkedBlockingQueue<JSONObject>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath
+                    return when (path) {
+                        "/api/machines/far/plugins" -> MockResponse().setBody("""{"plugins":[{"id":"remote-demo","enabled":false}]}""")
+                        "/api/plugins" -> MockResponse().setBody("""{"plugins":[{"id":"gateway-demo","enabled":true}]}""")
+                        "/api/machines/far/config" -> {
+                            if (request.method == "PATCH") patch.add(JSONObject(request.body.readUtf8()))
+                            MockResponse().setBody("""{"config":{"plugins":{"remote-demo":{"option":"keep"}}}}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val gateway = PiWebClient(ServerProfile("test", server.url("/").toString(), ""))
+            val remote = gateway.forMachine("far")
+            render { ManageScreen(gateway,remote) {} }
+            ui.onNodeWithText("插件").performClick()
+            waitText("remote-demo")
+            ui.onNode(isToggleable()).performClick()
+            val update = checkNotNull(patch.poll(5,TimeUnit.SECONDS)).getJSONObject("set")
+                .getJSONObject("plugins").getJSONObject("remote-demo")
+            assertTrue(update.getBoolean("enabled"))
+            assertEquals("keep",update.getString("option"))
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithText("管理网关本机").performClick()
+            ui.onNodeWithText("插件").performClick()
+            waitText("gateway-demo")
+            render {}
+        }
+    }
 }

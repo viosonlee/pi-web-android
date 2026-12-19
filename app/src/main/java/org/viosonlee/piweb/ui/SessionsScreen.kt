@@ -31,7 +31,13 @@ internal fun SessionsScreen(
     onOpenTerminal: () -> Unit,
     onOpenGit: (() -> Unit)? = null,
 ) = key(client, project.id, workspace.id, workspace.path) {
-    ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates, onOpenFiles, onOpenTerminal, onOpenGit)
+    var panel by remember { mutableStateOf<String?>(null) }
+    when (panel) {
+        "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
+        "scheduled" -> SchedulePanel(client, workspace) { panel = null }
+        else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
+            onOpenFiles, onOpenTerminal, onOpenGit) { panel = it }
+    }
 }
 
 private data class CatalogRename(val row: CatalogSession, val text: String, val error: String? = null)
@@ -56,6 +62,7 @@ private fun ScopedSessionsScreen(
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenGit: (() -> Unit)?,
+    panel: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(true) }
@@ -193,6 +200,8 @@ private fun ScopedSessionsScreen(
                 MobileHeader(project.name, workspace.path, { leave() }) {
                     ReloadButton(!busy) { submit { refresh() } }
                     MoreActions("工作区选项", enabled = !busy) { close ->
+                        DropdownMenuItem(text = { Text("工作区任务") }, onClick = { close(); panel("tasks") })
+                        DropdownMenuItem(text = { Text("定时任务") }, onClick = { close(); panel("scheduled") })
                         DropdownMenuItem(text = { Text("应用更新") }, onClick = { close(); onUpdates() })
                     }
                 }

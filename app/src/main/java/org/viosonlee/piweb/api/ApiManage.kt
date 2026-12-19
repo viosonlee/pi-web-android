@@ -261,7 +261,7 @@ private fun parseNotices(root: JSONObject): NoticesInfo {
 
 /** pi-web 本体の状態（バージョン・更新有無）。local は api/pi-web/status。 */
 suspend fun PiWebClient.serverStatus(
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
     refresh: Boolean = false,
 ): ServerStatusInfo {
     val path = if (machineId == "local") "api/pi-web/status" else "${machinePrefix(machineId)}/pi-web/status"
@@ -289,7 +289,7 @@ suspend fun PiWebClient.serverRuntimeRaw(): JSONObject =
     JSONObject(rawRequest("GET", "api/pi-web/runtime"))
 
 /** マシン状態スナップショットを生 JSON で返す。 */
-suspend fun PiWebClient.machineStatusRaw(machineId: String = "local"): JSONObject =
+suspend fun PiWebClient.machineStatusRaw(machineId: String = defaultMachineId): JSONObject =
     JSONObject(rawRequest("GET", "${machinePrefix(machineId)}/status"))
 
 // ---- リモートマシン ----
@@ -367,7 +367,7 @@ suspend fun PiWebClient.projectDirectories(
 
 // ---- プラグイン ----
 
-suspend fun PiWebClient.plugins(machineId: String? = null): PluginsInfo {
+suspend fun PiWebClient.plugins(machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID }): PluginsInfo {
     val path = if (machineId == null) "api/plugins" else "${machinePrefix(machineId)}/plugins"
     val root = JSONObject(rawRequest("GET", path))
     val array = root.optJSONArray("plugins") ?: JSONArray()
@@ -409,10 +409,10 @@ private fun packagePath(endpoint: String, machineId: String?): String {
     return if (endpoint.isEmpty()) basePath else "$basePath/$endpoint"
 }
 
-suspend fun PiWebClient.packages(machineId: String? = null): PackagesInfo =
+suspend fun PiWebClient.packages(machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID }): PackagesInfo =
     parsePackages(JSONObject(rawRequest("GET", packagePath("", machineId))))
 
-suspend fun PiWebClient.installPackage(source: String, machineId: String? = null): PackagesInfo =
+suspend fun PiWebClient.installPackage(source: String, machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID }): PackagesInfo =
     parsePackages(
         JSONObject(
             rawRequest("POST", packagePath("install", machineId), JSONObject().put("source", source)),
@@ -422,7 +422,7 @@ suspend fun PiWebClient.installPackage(source: String, machineId: String? = null
 suspend fun PiWebClient.removePackage(
     source: String,
     scope: String?,
-    machineId: String? = null,
+    machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID },
 ): PackagesInfo {
     val body = JSONObject().put("source", source)
     if (!scope.isNullOrBlank()) body.put("scope", scope)
@@ -430,7 +430,7 @@ suspend fun PiWebClient.removePackage(
 }
 
 /** source 省略時は全パッケージ更新。 */
-suspend fun PiWebClient.updatePackage(source: String?, machineId: String? = null): PackagesInfo {
+suspend fun PiWebClient.updatePackage(source: String?, machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID }): PackagesInfo {
     val body = JSONObject()
     if (!source.isNullOrBlank()) body.put("source", source)
     return parsePackages(JSONObject(rawRequest("POST", packagePath("update", machineId), body)))
@@ -441,14 +441,14 @@ suspend fun PiWebClient.updatePackage(source: String?, machineId: String? = null
 private fun configPath(machineId: String?): String =
     if (machineId == null) "api/config" else "${machinePrefix(machineId)}/config"
 
-suspend fun PiWebClient.config(machineId: String? = null): ConfigInfo =
+suspend fun PiWebClient.config(machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID }): ConfigInfo =
     parseConfig(JSONObject(rawRequest("GET", configPath(machineId))))
 
 /** 部分更新。set はキー→値、unset は削除するキー一覧。 */
 suspend fun PiWebClient.updateConfig(
     set: JSONObject?,
     unset: List<String>,
-    machineId: String? = null,
+    machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID },
 ): ConfigInfo {
     val body = JSONObject()
     if (set != null) body.put("set", set)
@@ -457,7 +457,7 @@ suspend fun PiWebClient.updateConfig(
 }
 
 /** 設定全体の置き換え。 */
-suspend fun PiWebClient.saveConfig(config: JSONObject, machineId: String? = null): ConfigInfo =
+suspend fun PiWebClient.saveConfig(config: JSONObject, machineId: String? = defaultMachineId.takeUnless { it == LOCAL_MACHINE_ID }): ConfigInfo =
     parseConfig(
         JSONObject(
             rawRequest("PUT", configPath(machineId), JSONObject().put("config", config)),
@@ -469,7 +469,7 @@ suspend fun PiWebClient.saveConfig(config: JSONObject, machineId: String? = null
 suspend fun PiWebClient.authProviders(
     mode: String? = null,
     authType: String? = null,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): List<AuthProviderInfo> {
     val params = mutableListOf<String>()
     if (mode != null) params += "mode=${enc(mode)}"
@@ -494,7 +494,7 @@ suspend fun PiWebClient.authProviders(
 
 suspend fun PiWebClient.startOAuthLogin(
     providerId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): OAuthFlowInfo = parseOAuthFlow(
     JSONObject(
         rawRequest(
@@ -507,7 +507,7 @@ suspend fun PiWebClient.startOAuthLogin(
 
 suspend fun PiWebClient.startApiKeyLogin(
     providerId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): OAuthFlowInfo = parseOAuthFlow(
     JSONObject(
         rawRequest(
@@ -518,7 +518,7 @@ suspend fun PiWebClient.startApiKeyLogin(
     ),
 )
 
-suspend fun PiWebClient.oauthFlow(flowId: String, machineId: String = "local"): OAuthFlowInfo =
+suspend fun PiWebClient.oauthFlow(flowId: String, machineId: String = defaultMachineId): OAuthFlowInfo =
     parseOAuthFlow(
         JSONObject(rawRequest("GET", "${machinePrefix(machineId)}/auth/oauth/${enc(flowId)}")),
     )
@@ -527,7 +527,7 @@ suspend fun PiWebClient.respondOAuthFlow(
     flowId: String,
     requestId: String,
     value: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): OAuthFlowInfo = parseOAuthFlow(
     JSONObject(
         rawRequest(
@@ -540,14 +540,14 @@ suspend fun PiWebClient.respondOAuthFlow(
 
 suspend fun PiWebClient.cancelOAuthFlow(
     flowId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): OAuthFlowInfo = parseOAuthFlow(
     JSONObject(
         rawRequest("POST", "${machinePrefix(machineId)}/auth/oauth/${enc(flowId)}/cancel", JSONObject()),
     ),
 )
 
-suspend fun PiWebClient.logoutProvider(providerId: String, machineId: String = "local") {
+suspend fun PiWebClient.logoutProvider(providerId: String, machineId: String = defaultMachineId) {
     rawRequest(
         "POST",
         "${machinePrefix(machineId)}/auth/logout",
@@ -557,13 +557,13 @@ suspend fun PiWebClient.logoutProvider(providerId: String, machineId: String = "
 
 // ---- サーバー通知 ----
 
-suspend fun PiWebClient.notices(machineId: String = "local"): NoticesInfo =
+suspend fun PiWebClient.notices(machineId: String = defaultMachineId): NoticesInfo =
     parseNotices(JSONObject(rawRequest("GET", "${machinePrefix(machineId)}/notices")))
 
 suspend fun PiWebClient.dismissNotice(
     daemonInstanceId: String,
     noticeId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): NoticesInfo = parseNotices(
     JSONObject(
         rawRequest(

@@ -64,13 +64,15 @@ class TerminalApi(
         val body = JSONObject()
             .put("revision", revision())
             .put("input", input ?: JSONObject.NULL)
-        return client.rawRequest("POST", "${basePath()}/$operation", jsonBody = body)
+        return client.rawRequest("POST", "${basePath()}/$operation", jsonBody = body, oneShot = operation == "terminal.run")
     }
 
     suspend fun list(): List<TerminalInfo> {
         val array = JSONArray(request("terminal.list", null))
         return List(array.length()) { i -> parseTerminalInfo(array.getJSONObject(i)) }
     }
+
+    internal suspend fun runTask(input: JSONObject) = JSONObject(request("terminal.run", input))
 
     internal suspend fun listRuns(filter: JSONObject): JSONArray =
         JSONArray(request("terminal.list-runs", filter))
