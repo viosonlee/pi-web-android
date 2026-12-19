@@ -852,13 +852,13 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 dialog = dialog,
                 onAnswer = { value ->
                     scope.launch {
-                        runCatching { client.chatAnswerDialog(session, dialog.dialogId, value) }
+                        runCatching { client.chatAnswerDialog(session, dialog.dialogId, value) }.onFailure { error = it.message }
                         runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
                     }
                 },
                 onCancel = {
                     scope.launch {
-                        runCatching { client.chatCancelDialog(session, dialog.dialogId) }
+                        runCatching { client.chatCancelDialog(session, dialog.dialogId) }.onFailure { error = it.message }
                         runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
                     }
                 },
