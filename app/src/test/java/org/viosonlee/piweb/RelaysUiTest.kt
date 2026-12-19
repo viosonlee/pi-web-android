@@ -1,0 +1,159 @@
+package org.viosonlee.piweb
+
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.viosonlee.piweb.api.PiWebClient
+import org.viosonlee.piweb.api.Project
+import org.viosonlee.piweb.api.ServerProfile
+import org.viosonlee.piweb.api.Workspace
+import org.viosonlee.piweb.ui.PiWebTheme
+import org.viosonlee.piweb.ui.SessionsScreen
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w320dp-h680dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class RelaysUiTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test fun workspaceMenuOpensReadOnlyDocumentsKeepsSelectionOnRefreshAndReturns() {
+        fixture(true) { server, requests ->
+            open(server)
+            await("Status for packet 7")
+            ui.onNodeWithText("编辑").assertDoesNotExist()
+            ui.onNodeWithText("目录").performClick()
+            await("log.md")
+            ui.onNodeWithText("log.md").performClick()
+            await("Log body 1")
+            ui.onNodeWithContentDescription("刷新").performClick()
+            await("Log body 2")
+            ui.onNodeWithText("Status for packet 7").assertDoesNotExist()
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.waitUntil(10000) {
+                ui.onAllNodesWithContentDescription("工作区选项").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(requests.all { it.method == "GET" })
+            assertEquals(2, requests.count { it.requestUrl?.queryParameter("path") == ".pi-web/relays/packet 7/log.md" })
+            render {}
+        }
+    }
+
+    @Test fun aLateBodyCannotReplaceTheNewlySelectedDocument() {
+        val release = CountDownLatch(1)
+        val served = CountDownLatch(1)
+        fixture(true, release, served) { server, requests ->
+            try {
+                open(server)
+                ui.waitUntil(10000) {
+                    requests.any { it.requestUrl?.queryParameter("path") == ".pi-web/relays/packet 7/status.md" }
+                }
+                ui.onNodeWithText("目录").assertIsEnabled().performClick()
+                await("log.md")
+                ui.onNodeWithText("log.md").performClick()
+                await("Log body 1")
+                release.countDown()
+                assertTrue(served.await(5, TimeUnit.SECONDS))
+                ui.onNodeWithText("Log body 1").assertIsDisplayed()
+                ui.onNodeWithText("Status for packet 7").assertDoesNotExist()
+            } finally {
+                release.countDown()
+                render {}
+            }
+        }
+    }
+
+    @Test fun absentPluginDoesNotReadAnyWorkspaceFiles() {
+        fixture(false) { server, requests ->
+            open(server)
+            await("当前机器未启用 Relays 插件")
+            assertEquals(listOf("/api/machines/fixture-machine/pi-web-plugins/manifest.json"),
+                requests.mapNotNull { it.requestUrl?.encodedPath }.filter { "manifest" in it })
+            assertFalse(requests.any { it.requestUrl?.encodedPath?.substringAfterLast('/') in setOf("tree", "file") })
+            render {}
+        }
+    }
+
+    private fun open(server: MockWebServer) {
+        val project = Project("p", "项目", "/p")
+        val workspace = Workspace("w", "p", "/p", "main", true)
+        val client = PiWebClient(ServerProfile("fixture", server.url("/").toString(), "fixture-cookie"))
+            .forMachine("fixture-machine")
+        render { SessionsScreen(client, project, workspace, {}, {}, {}, {}, {}) }
+        ui.waitUntil(10000) { ui.onAllNodes(hasContentDescription("工作区选项") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("工作区选项").performClick()
+        ui.onNodeWithText("交接文档（Relays）").performClick()
+    }
+
+    private fun fixture(
+        enabled: Boolean,
+        releaseStatus: CountDownLatch? = null,
+        servedStatus: CountDownLatch? = null,
+        test: (MockWebServer, List<RecordedRequest>) -> Unit,
+    ) =
+        MockWebServer().use { server ->
+            val requests = CopyOnWriteArrayList<RecordedRequest>()
+            val logReads = AtomicInteger()
+            val root = ".pi-web/relays"
+            val packet = "$root/packet 7"
+            val prefix = "/api/machines/fixture-machine"
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests += request
+                    val url = request.requestUrl!!
+                    val path = url.queryParameter("path")
+                    return when (url.encodedPath) {
+                        "$prefix/sessions" -> MockResponse().setBody("[]")
+                        "$prefix/pi-web-plugins/manifest.json" ->
+                            MockResponse().setBody(if (enabled) """{"plugins":[{"id":"relays"}]}""" else """{"plugins":[]}""")
+                        "$prefix/projects/p/workspaces/w/tree" -> when (path) {
+                            root -> tree(root, item(root, "packet 7", "directory"))
+                            packet -> tree(packet, item(packet, "log.md", "file"), item(packet, "status.md", "file"))
+                            else -> MockResponse().setResponseCode(400)
+                        }
+                        "$prefix/projects/p/workspaces/w/file" -> when (path) {
+                            "$packet/status.md" -> {
+                                releaseStatus?.await(10, TimeUnit.SECONDS)
+                                servedStatus?.countDown()
+                                body(path, "Status for packet 7")
+                            }
+                            "$packet/log.md" -> body(path, "Log body ${logReads.incrementAndGet()}")
+                            else -> MockResponse().setResponseCode(400)
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            test(server, requests)
+        }
+
+    private fun tree(path: String, vararg entries: JSONObject) = MockResponse().setBody(JSONObject()
+        .put("path", path).put("entries", JSONArray(entries.toList())).put("truncated", false).toString())
+    private fun item(parent: String, name: String, type: String) =
+        JSONObject().put("name", name).put("path", "$parent/$name").put("type", type)
+    private fun body(path: String, text: String) = MockResponse().setBody(JSONObject()
+        .put("path", path).put("content", text).put("binary", false).put("truncated", false).toString())
+    private fun render(content: @Composable () -> Unit) {
+        ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface { content() } } } }
+    }
+    private fun await(label: String) =
+        ui.waitUntil(10000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+}

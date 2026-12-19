@@ -34,6 +34,7 @@ internal fun SessionsScreen(
 ) = key(client, project.id, workspace.id, workspace.path) {
     var panel by remember { mutableStateOf<String?>(null) }
     when (panel) {
+        "relays" -> WorkspaceRelaysPanel(client, project, workspace) { panel = null }
         "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
         "scheduled" -> SchedulePanel(client, workspace, onOpenScheduledConversation) { panel = null }
         else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
@@ -204,6 +205,7 @@ private fun ScopedSessionsScreen(
                     MoreActions("工作区选项", enabled = !busy) { close ->
                         DropdownMenuItem(text = { Text("工作区任务") }, onClick = { close(); panel("tasks") })
                         DropdownMenuItem(text = { Text("定时任务") }, onClick = { close(); panel("scheduled") })
+                        DropdownMenuItem(text = { Text("交接文档（Relays）") }, onClick = { close(); panel("relays") })
                         DropdownMenuItem(text = { Text("应用更新") }, onClick = { close(); onUpdates() })
                     }
                 }
