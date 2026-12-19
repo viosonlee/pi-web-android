@@ -98,9 +98,9 @@ private fun normalizeCookie(input: String): String {
 /** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
 private fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
     val compact = baseUrl.replace(Regex("\\s+"), "")
-    val origin = Regex("https?://[^/]+").find(compact)?.value
+    val origin = Regex("https?://[^/?#]+").find(compact)?.value
     if (origin != null) return origin
-    val match = Regex("https?://[^/]+").find(authInput.replace(Regex("\\s+"), ""))
+    val match = Regex("https?://[^/?#]+").find(authInput.replace(Regex("\\s+"), ""))
     return match?.value ?: compact.trimEnd('/')
 }
 
