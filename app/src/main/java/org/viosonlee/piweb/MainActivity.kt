@@ -93,7 +93,7 @@ private fun normalizeCookie(input: String): String {
     val compact = input.replace(Regex("\\s+"), "")
     val named = Regex("pi_auth=([0-9a-fA-F]{64})").find(compact)?.groupValues?.get(1)
     val token = named ?: Regex("[0-9a-fA-F]{64}").findAll(compact).lastOrNull()?.value
-    return if (token != null) "pi_auth=$token" else 
+    return if (token != null) "pi_auth=$token" else ""
 }
 
 /** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
