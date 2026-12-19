@@ -4,7 +4,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -27,10 +29,14 @@ class PiWebClient(private val profile: ServerProfile) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         // 跨主机重定向不得携带认证 Cookie：逐跳校验 origin。
+        .followRedirects(false)
+        .followSslRedirects(false)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
-            val baseHost = runCatching { java.net.URI(profile.baseUrl).host }.getOrNull()
-            val cleaned = if (baseHost != null && request.url.host != baseHost) {
+            val baseHost = okhttp3.HttpUrl.Companion.run {
+                profile.baseUrl.toHttpUrlOrNull()?.host
+            }
+            val cleaned = if (baseHost == null || request.url.host != baseHost) {
                 request.newBuilder().removeHeader("Cookie").build()
             } else request
             chain.proceed(cleaned)
