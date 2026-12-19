@@ -1,5 +1,10 @@
 package org.viosonlee.piweb.ui
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -35,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -42,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,37 +66,18 @@ import org.viosonlee.piweb.api.SlashCommandInfo
  */
 @Composable
 fun MarkdownText(text: String, modifier: Modifier = Modifier) {
-    val lines = remember(text) { text.lines() }
+    val blocks = remember(text) { parseMarkdownSourceBlocks(text) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        var i = 0
-        while (i < lines.size) {
-            val line = lines[i]
+        for (block in blocks) {
+            if (block is MarkdownSourceBlock.Fence) {
+                MarkdownCodeSource(block)
+                continue
+            }
+            val line = (block as MarkdownSourceBlock.Prose).line
             when {
-                line.startsWith("```") -> {
-                    val code = StringBuilder()
-                    i++
-                    while (i < lines.size && !lines[i].startsWith("```")) {
-                        code.appendLine(lines[i])
-                        i++
-                    }
-                    i++
-                    Box(
-                        modifier = Modifier.fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(10.dp),
-                    ) {
-                        Text(
-                            code.toString().trimEnd('\n'),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-                line.isBlank() -> i++
+                line.isBlank() -> Unit
                 line.trim() == "---" || line.trim() == "***" || line.trim() == "___" -> {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    i++
                 }
                 line.startsWith("#") -> {
                     val level = line.takeWhile { it == '#' }.length.coerceAtMost(6)
@@ -104,7 +92,6 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
                         },
                         fontWeight = FontWeight.Bold,
                     )
-                    i++
                 }
                 line.startsWith("> ") || line == ">" -> {
                     Row {
@@ -119,7 +106,6 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
                             fontSize = 15.sp,
                         )
                     }
-                    i++
                 }
                 isListItem(line) -> {
                     val indent = line.takeWhile { it == ' ' }.length / 2
@@ -128,16 +114,62 @@ fun MarkdownText(text: String, modifier: Modifier = Modifier) {
                         Text(marker, fontSize = 15.sp, modifier = Modifier.padding(end = 6.dp))
                         Text(inlineMarkdown(listContent(line)), fontSize = 15.sp)
                     }
-                    i++
                 }
                 else -> {
                     Text(inlineMarkdown(line), fontSize = 15.sp)
-                    i++
                 }
             }
         }
     }
 }
+
+/** Native raw-source baseline. Only closed blocks may offer an enhanced view in future. */
+@Composable
+private fun MarkdownCodeSource(block: MarkdownSourceBlock.Fence) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
+        if (block.language != null || block.source.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    block.language.orEmpty(),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                RawSourceClipboardAction(block.source, "复制代码", "代码太长，无法一键复制")
+            }
+        }
+        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp)) {
+            Text(block.source, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        }
+    }
+}
+
+/** Copy the actual source, not styled or displayed text or the snippet in a system preview. */
+@Composable
+internal fun RawSourceClipboardAction(source: String, label: String, tooLong: String) {
+    if (source.isEmpty()) return
+    if (source.length > MAX_CODE_CLIPBOARD_CHARS) {
+        Text(tooLong, style = MaterialTheme.typography.labelSmall)
+        return
+    }
+    val context = LocalContext.current
+    TextButton(onClick = {
+        val clip = ClipData.newPlainText(label, source)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+    }) { Text(label) }
+}
+
+// Bound the clipboard transaction; rendering still shows complete raw text for larger blocks.
+private const val MAX_CODE_CLIPBOARD_CHARS = 100_000
 
 private fun isListItem(line: String): Boolean {
     val trimmed = line.trimStart()

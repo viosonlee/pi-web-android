@@ -441,6 +441,9 @@ private fun FileEditor(
         if (initial.truncated) {
             Text("内容已截断，为只读模式，禁止编辑保存以防数据丢失。", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
+        if (!previewOnly && !editing) {
+            RawSourceClipboardAction(text, "复制原文", "文件太长，无法一键复制")
+        }
         when {
             // 画像・PDF の実バイトは file/preview から認証付きで取得する
             // （file JSON の content は空文字）。
