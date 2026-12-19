@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -84,6 +86,7 @@ fun TerminalScreen(
     var status by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
+    var directInput by remember(api) { mutableStateOf(false) }
     var connection by remember { mutableStateOf<TerminalConnection?>(null) }
     var connectionReady by remember { mutableStateOf(false) }
     var attachKey by remember { mutableStateOf(0) }
@@ -155,6 +158,15 @@ fun TerminalScreen(
         if (text.length > MAX_TERMINAL_COPY) error = "终端输出过长，可长按选择一部分复制"
         else if (text.isNotEmpty()) context.getSystemService(ClipboardManager::class.java)
             ?.setPrimaryClip(ClipData.newPlainText("终端输出", text))
+    }
+
+    fun sendLocalInput(bytes: String): Boolean {
+        val channel = connection
+        if (bytes.isEmpty()) return true
+        val sent = copySnapshot == null && vt.acceptsLocalInput && connectionReady &&
+            !changing && channel?.isReady == true && channel.sendInput(bytes)
+        if (!sent) error = "终端尚未就绪，输入未发送"
+        return sent
     }
 
     BackHandler { back() }
@@ -490,7 +502,7 @@ fun TerminalScreen(
             ) {
                 TerminalSoftKey.entries.forEach { key ->
                     OutlinedButton(
-                        onClick = { connection?.sendInput(key.sequence(vt.emulator.isCursorKeysApplicationMode)) },
+                        onClick = { sendLocalInput(key.sequence(vt.emulator.isCursorKeysApplicationMode)) },
                         enabled = connection?.isReady == true,
                         modifier = Modifier.semantics { contentDescription = key.description },
                     ) { Text(key.label, fontSize = 12.sp) }
@@ -498,7 +510,39 @@ fun TerminalScreen(
             }
         }
 
-        Row(
+        if (directInput) {
+            val inputAttachment = attachKey
+            val inputTerminal = selectedId
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                key(api, inputTerminal, inputAttachment) {
+                    AndroidView(
+                        factory = { TerminalDirectInputView(it).apply { contentDescription = "终端直接输入" } },
+                        update = { view ->
+                            val canSend = connectionReady && !changing && inputTerminal != null
+                            if (view.isEnabled && !canSend) view.abandonInput()
+                            view.isEnabled = canSend
+                            view.cursorApplication = { vt.emulator.isCursorKeysApplicationMode }
+                            view.keypadApplication = { vt.emulator.isKeypadApplicationMode }
+                            view.sendBytes = { bytes ->
+                                if (inputAttachment != attachKey || inputTerminal != selectedId || !directInput) false
+                                else sendLocalInput(bytes)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                TextButton(enabled = connectionReady && !changing, onClick = {
+                    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                    val text = if (clip != null && clip.itemCount > 0) {
+                        // Do not resolve URI/intent clipboard items into text.
+                        clip.getItemAt(0).text?.toString()
+                    } else null
+                    if (text != null && text.length <= MAX_TERMINAL_COPY) sendLocalInput(vt.pasteSequence(text))
+                    else if (text != null) error = "剪贴板文字过长，未粘贴"
+                }) { Text("粘贴") }
+                TextButton(onClick = { directInput = false }) { Text("命令输入") }
+            }
+        } else Row(
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -513,10 +557,10 @@ fun TerminalScreen(
             Button(
                 enabled = connectionReady && !changing,
                 onClick = {
-                    if (connection?.sendInput(draft + "\r") == true) draft = ""
-                    else error = "终端未连接，命令未发送"
+                    if (sendLocalInput(draft + "\r")) draft = ""
                 },
             ) { Text("发送") }
+            TextButton(enabled = terminalIsRunning, onClick = { directInput = true }) { Text("直接输入") }
         }
     }
 }

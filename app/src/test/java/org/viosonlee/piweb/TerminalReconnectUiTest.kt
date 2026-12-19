@@ -1,6 +1,10 @@
 package org.viosonlee.piweb
 
+import android.content.ClipData
 import android.content.ClipboardManager
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.assertIsEnabled
@@ -28,6 +32,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.ui.PiWebTheme
+import org.viosonlee.piweb.ui.TerminalDirectInputView
 import org.viosonlee.piweb.ui.TerminalScreen
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
@@ -163,6 +168,69 @@ class TerminalReconnectUiTest {
             assertTrue(checkNotNull(replies.poll()).endsWith("R"))
             dispose()
         }
+    }
+
+    @Test fun directImeAndPasteStayScopedToReadyOutputAndBracketedMode() {
+        MockWebServer().use { server ->
+            val sockets = LinkedBlockingQueue<WebSocket>()
+            val inputPackets = LinkedBlockingQueue<String>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.requestUrl?.pathSegments?.last()) {
+                    "manifest.json" -> manifest()
+                    "terminal.list" -> terminalList(false)
+                    "terminal.attach" -> socket(onOpen = { sockets.add(it) }, onFrame = { websocket, frame ->
+                        if (frame.optString("kind") == "open") {
+                            websocket.send(READY)
+                            websocket.send(output("replay-only").let {
+                                val outer = JSONObject(it)
+                                outer.getJSONObject("data").put("replay", true).put("replayComplete", false)
+                                outer.toString()
+                            })
+                        } else {
+                            val data = frame.getJSONObject("data")
+                            if (data.optString("type") == "input") inputPackets.add(data.getString("data"))
+                        }
+                    })
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            render(server)
+            waitText("replay-only")
+            ui.onNodeWithText("直接输入").performClick()
+            ui.waitForIdle()
+            val ime = ui.runOnUiThread {
+                checkNotNull(findDirectInput(ui.activity.window.decorView)).onCreateInputConnection(EditorInfo())!!
+            }
+            ui.runOnUiThread { assertFalse(ime.commitText("should not leave replay", 1)) }
+            assertNull(inputPackets.poll(200, TimeUnit.MILLISECONDS))
+            val websocket = checkNotNull(sockets.poll(2, TimeUnit.SECONDS))
+            websocket.send(output("", replay = true))
+            websocket.send(output("-live\u001b[?2004h"))
+            waitText("replay-only-live")
+            ui.runOnUiThread {
+                assertTrue(ime.setComposingText("nihon", 1))
+                assertTrue(ime.commitText("日本", 1))
+                assertTrue(ime.finishComposingText())
+                ui.activity.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("fixture", "a\n文"))
+            }
+            assertEquals("日本", inputPackets.poll(2, TimeUnit.SECONDS))
+            ui.onNodeWithText("粘贴").performClick()
+            assertEquals("\u001b[200~a\r文\u001b[201~", inputPackets.poll(2, TimeUnit.SECONDS))
+            ui.onNodeWithText("命令输入").performClick()
+            ui.waitForIdle()
+            ui.runOnUiThread { assertFalse(ime.commitText("late", 1)) }
+            assertNull(inputPackets.poll(200, TimeUnit.MILLISECONDS))
+            dispose()
+        }
+    }
+
+    private fun findDirectInput(view: View): TerminalDirectInputView? {
+        if (view is TerminalDirectInputView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) findDirectInput(view.getChildAt(i))?.let { return it }
+        }
+        return null
     }
 
     private fun render(server: MockWebServer) {

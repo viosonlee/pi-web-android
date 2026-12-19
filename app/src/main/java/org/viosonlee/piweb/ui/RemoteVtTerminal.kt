@@ -15,10 +15,14 @@ internal class RemoteVtTerminal(initial: TerminalGeometry, private val reply: (S
     private var processingReplay = false
     private var repliesAllowed = false
     private val unicode = TerminalUnicodeChunks()
+    private var pasteCapture: StringBuilder? = null
+    val acceptsLocalInput: Boolean get() = !processingReplay
     private val client = object : RemoteTerminalClient {}
     private val output = object : TerminalOutput() {
         override fun write(data: ByteArray, offset: Int, count: Int) {
-            if (repliesAllowed) reply(data.decodeToString(offset, offset + count))
+            val capture = pasteCapture
+            if (capture != null) capture.append(data.decodeToString(offset, offset + count))
+            else if (repliesAllowed) reply(data.decodeToString(offset, offset + count))
         }
         override fun titleChanged(oldTitle: String?, newTitle: String?) = Unit
         override fun onCopyTextToClipboard(text: String?) = Unit
@@ -76,6 +80,18 @@ internal class RemoteVtTerminal(initial: TerminalGeometry, private val reply: (S
         topRow -= rows
         clampScroll()
         if (topRow != before) displayRevision++
+    }
+
+    /** Local-only explicit paste; capture the emulator's protocol formatting without emitting a reply. */
+    fun pasteSequence(text: String): String {
+        val capture = StringBuilder()
+        pasteCapture = capture
+        return try {
+            emulator.paste(text)
+            capture.toString()
+        } finally {
+            pasteCapture = null
+        }
     }
 
     fun keySequence(normal: String): String =
