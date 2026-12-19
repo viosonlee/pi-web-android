@@ -176,3 +176,36 @@ internal suspend fun PiWebClient.submitWorkspaceRemoval(offer: WorkspaceRemovalO
         })
     }
 }
+
+internal val WorkspaceRemovalRun.pending: Boolean
+    get() = status == WorkspaceRemovalStatus.QUEUED || status == WorkspaceRemovalStatus.RUNNING
+
+/** Recover on the execution workspaces. The target may already have disappeared from the list. */
+internal suspend fun PiWebClient.removalHistory(project: String, workspaces: List<Workspace>): List<WorkspaceRemovalRun> {
+    val latest = mutableMapOf<String, Pair<String, WorkspaceRemovalRun>>()
+    var failures = 0
+    for (workspace in workspaces.filter { it.projectId == project }) {
+        val filter = JSONObject().put("metadata", JSONObject().put("pi.operation", "workspace.delete"))
+        val rows = try {
+            TerminalApi(this, project, workspace.id).listRuns(filter)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failures++
+            continue
+        }
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val metadata = row.optJSONObject("metadata") ?: continue
+            val target = metadata.nonBlankString("target.workspaceId") ?: continue
+            val path = metadata.nonBlankString("target.workspacePath") ?: continue
+            val created = row.nonBlankString("createdAt") ?: continue
+            val run = parseWorkspaceRemovalRun(row, defaultMachineId, project, target, path) ?: continue
+            if (run.executionWorkspaceId != workspace.id || target == workspace.id) continue
+            if (workspaces.any { it.id == target && (it.path != path || it.isMain) }) continue
+            if (created >= latest[target]?.first.orEmpty()) latest[target] = created to run
+        }
+    }
+    if (failures > 0 && latest.isEmpty()) throw PiWebException("未能读取全部移除记录，请稍后刷新")
+    return latest.values.sortedByDescending { it.first }.map { it.second }
+}

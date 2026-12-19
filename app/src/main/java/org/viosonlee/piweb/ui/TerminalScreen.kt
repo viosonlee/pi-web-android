@@ -75,6 +75,7 @@ fun TerminalScreen(
     projectId: String,
     workspaceId: String,
     workspacePath: String,
+    initialTerminalId: String? = null,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -178,7 +179,13 @@ fun TerminalScreen(
             if (listEpoch.current(ticket) && isCurrent()) {
                 terminals.clear()
                 terminals += list
-                if (list.none { it.id == selectedId }) selectTerminal(
+                if (initialTerminalId != null && (selectedId == null || list.none { it.id == selectedId })) {
+                    if (list.any { it.id == initialTerminalId }) selectTerminal(initialTerminalId)
+                    else {
+                        selectTerminal(null)
+                        error = "原任务终端已不可用，请刷新后重试"
+                    }
+                } else if (list.none { it.id == selectedId }) selectTerminal(
                     list.firstOrNull { !it.exited }?.id ?: list.firstOrNull()?.id,
                 )
             }

@@ -97,3 +97,9 @@
 - 上游对照：[项目设置](https://github.com/jmfederico/pi-web/blob/v1.202612.4/src/client/src/components/ProjectSettingsDialog.ts)、[客户端路由](https://github.com/jmfederico/pi-web/blob/v1.202612.4/src/client/src/api/clients.ts)、[创建工作树](https://github.com/jmfederico/pi-web/blob/v1.202612.4/pi-packages/workflows/browser/worktreeDialog.ts)。项目卡与管理页使用同一弹窗；变更只发往当前机器、当前项目。相对路径由服务器解析；清除覆盖用 `unset: ["/worktreeFolder"]`，不保存空字符串。
 - 创建时重新查询当前机器上的生效目录，不沿用其他项目的状态。工作树名称自动建议目录和分支，仍可覆盖；获取目录失败时可重试，不猜测本地路径。支持服务器端 Unix/Windows 路径语法。
 - 验收覆盖：模拟两种目录来源的项目设置 PATCH 后再创建，核对同机路由、载荷、有效目录以及 Unicode 名称；环境锁定只允许修改项目名称。未连接真实服务器或修改用户手机。
+
+### N02 同机创建、信任和移除恢复
+
+- 对照 `pi-packages/workflows/browser/worktreeDialog.ts`、`WorkspaceList.ts` 和 `PiWebApp.ts`。项目卡 → 新建 Git 工作树 → 浏览服务器目录，查询带当前机器。手动创建后由“打开工作区”重读同项目工作区，仅允许服务器回执路径完全相等且明确为非主的唯一记录。路径未出现时只重读列表。Agent 分支使用回执中的工作区和会话 ID，建议目录不当作强制覆盖。
+- 工作区 → 信任，可核对路径、授权或撤销。失败后重新读取。项目卡 → 移除记录，按执行工作区读取删除历史，按目标区分回执，未结束时轮询。查看输出前复核回执和执行工作区，定位原终端。不会因恢复状态再次删除。
+- 隔离验收用例覆盖远端目录、主工作区误匹配、创建后延迟可见、只提交一次、信任写入失败及重读、历史恢复和输出选择。真实插件的建树、终端保留时间、跨机器权限与手机输入法待人工验证。

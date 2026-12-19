@@ -85,6 +85,7 @@ internal fun WorkspaceRemovalStatusCard(
     client: PiWebClient,
     run: WorkspaceRemovalRun,
     onUpdate: (WorkspaceRemovalRun) -> Unit,
+    onOutput: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     androidx.compose.runtime.key(client, run.id) {
@@ -98,32 +99,45 @@ internal fun WorkspaceRemovalStatusCard(
             WorkspaceRemovalStatus.SUCCEEDED -> "服务器报告移除成功"
             WorkspaceRemovalStatus.FAILED -> "工作区移除失败" + (run.exitCode?.let { "（退出码：$it）" } ?: "")
         }
+        suspend fun refresh(open: Boolean) {
+            if (checking) return
+            checking = true
+            feedback = null
+            try {
+                val updated = client.readWorkspaceRemovalStatus(run)
+                if (updated == null) feedback = "未找到匹配的移除记录，请刷新"
+                else {
+                    if (!finished && (run.status != WorkspaceRemovalStatus.RUNNING ||
+                            updated.status != WorkspaceRemovalStatus.QUEUED)) onUpdate(updated)
+                    if (open) {
+                        val found = client.workspaces(run.projectId).singleOrNull {
+                            it.projectId == run.projectId && it.id == run.executionWorkspaceId
+                        }
+                        if (found != null) onOutput() else feedback = "执行任务的工作区已不可用"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                feedback = "暂时无法查询。此操作不会重新提交移除。"
+            } finally { checking = false }
+        }
+        androidx.compose.runtime.LaunchedEffect(run, client) {
+            if (!finished) while (true) {
+                kotlinx.coroutines.delay(4000)
+                refresh(false)
+            }
+        }
         Column {
             Text(message, style = MaterialTheme.typography.labelLarge)
             Text(run.targetPath, style = MaterialTheme.typography.bodySmall)
             feedback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row {
-                if (!finished) TextButton(enabled = !checking, onClick = {
-                    if (!checking) {
-                        checking = true
-                        feedback = null
-                        scope.launch {
-                            try {
-                                val updated = client.readWorkspaceRemovalStatus(run)
-                                if (updated == null) feedback = "未找到匹配的任务记录，移除结果尚未确认。"
-                                else if (run.status != WorkspaceRemovalStatus.RUNNING ||
-                                    updated.status != WorkspaceRemovalStatus.QUEUED) onUpdate(updated)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                feedback = "暂时无法读取任务状态。此操作不会重新提交移除。"
-                            } finally {
-                                checking = false
-                            }
-                        }
-                    }
-                }) { Text(if (checking) "查询中…" else "查询移除状态") }
-                TextButton(enabled = !checking, onClick = onDismiss) { Text("关闭状态") }
+                if (!finished) TextButton(enabled = !checking, onClick = { scope.launch { refresh(false) } }) {
+                    Text(if (checking) "查询中…" else "查询移除状态")
+                }
+                TextButton(enabled = !checking, onClick = { scope.launch { refresh(true) } }) { Text("查看输出") }
+                if (finished) TextButton(enabled = !checking, onClick = onDismiss) { Text("关闭状态") }
             }
         }
     }

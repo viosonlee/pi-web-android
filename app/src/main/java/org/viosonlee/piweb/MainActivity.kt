@@ -78,6 +78,10 @@ import org.viosonlee.piweb.api.ModelInfo
 import org.viosonlee.piweb.api.PartKind
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.Project
+import org.viosonlee.piweb.api.removalHistory
+import org.viosonlee.piweb.api.pending
+import org.viosonlee.piweb.api.WorkspaceRemovalRun
+import org.viosonlee.piweb.api.WorkspaceRemovalStatus
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.api.SessionStatus
@@ -290,8 +294,12 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 if (machineId == client.defaultMachineId) screen = Screen.Sessions(project, workspace)
             },
             onOpenManage = { screen = Screen.Manage },
+            onAgent = { project, workspace, id ->
+                if (machineId == client.defaultMachineId)
+                    screen = Screen.Chat(SessionInfo(id, workspace.path, null, "", "", 0, "", false), project, workspace)
+            },
         )
-        Screen.Manage -> ManageScreen(client = gateway, onBack = { screen = Screen.Projects })
+        Screen.Manage -> ManageScreen(client = gateway, projectClient = client, onBack = { screen = Screen.Projects })
         is Screen.Files -> FilesScreen(
             client = client, project = current.project, workspace = current.workspace,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
@@ -538,6 +546,7 @@ internal fun ProjectsScreen(
     onOpenSettings: () -> Unit,
     onOpenWorkspace: (Project, Workspace) -> Unit,
     onOpenManage: () -> Unit,
+    onAgent: (Project, Workspace, String) -> Unit = { _, _, _ -> },
 ) {
     var reloadKey by remember(gateway) { mutableStateOf(0) }
     var machines by remember(gateway) { mutableStateOf<List<MachineInfo>>(emptyList()) }
@@ -547,7 +556,36 @@ internal fun ProjectsScreen(
     var selectedWorktreeProject by remember(client) { mutableStateOf<Project?>(null) }
     var removalOffer by remember(client) { mutableStateOf<org.viosonlee.piweb.api.WorkspaceRemovalOffer?>(null) }
     var removalNotice by remember(client) { mutableStateOf<String?>(null) }
-    var removalRun by remember(client) { mutableStateOf<org.viosonlee.piweb.api.WorkspaceRemovalRun?>(null) }
+    var trust by remember(client) { mutableStateOf<Workspace?>(null) }
+    val runs = remember(client) { androidx.compose.runtime.mutableStateMapOf<Pair<String, String>, WorkspaceRemovalRun>() }
+    var output by remember(client) { mutableStateOf<WorkspaceRemovalRun?>(null) }
+    val scope = rememberCoroutineScope()
+    fun record(run: WorkspaceRemovalRun) {
+        runs[run.projectId to run.targetId] = run
+        if (run.status == WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
+    }
+    suspend fun recover(group: ProjectWorkspaces, manual: Boolean) {
+        val before = runs.toMap()
+        try {
+            val history = client.removalHistory(group.project.id, group.workspaces)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            history.forEach { run ->
+                val k = run.projectId to run.targetId
+                if (runs[k] == before[k] && (manual || run.status != WorkspaceRemovalStatus.SUCCEEDED) &&
+                    runs[k]?.pending != true) runs[k] = run
+            }
+            if (manual) removalNotice = if (history.isEmpty()) "没有移除记录" else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (manual) removalNotice = e.message
+        }
+    }
+    output?.let { run ->
+        TerminalScreen(client, run.projectId, run.executionWorkspaceId, "移除输出 · ${run.targetPath}",
+            initialTerminalId = run.terminalId, onBack = { output = null })
+        return
+    }
     val selectedId by rememberUpdatedState(client.defaultMachineId)
     var loading by remember(client, reloadKey) { mutableStateOf(true) }
     var error by remember(client, reloadKey) { mutableStateOf<String?>(null) }
@@ -625,17 +663,6 @@ internal fun ProjectsScreen(
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         removalNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        removalRun?.let { run ->
-            org.viosonlee.piweb.ui.WorkspaceRemovalStatusCard(client, run,
-                onUpdate = { updated ->
-                    if (removalRun?.id == updated.id) {
-                        removalRun = updated
-                        if (updated.status == org.viosonlee.piweb.api.WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
-                    }
-                },
-                onDismiss = { removalRun = null },
-            )
-        }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -652,8 +679,18 @@ internal fun ProjectsScreen(
                                 SingleTitle(group.project.name, style = MaterialTheme.typography.titleMedium)
                                 SingleTitle(group.project.path, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
-                                TextButton(onClick = { selectedSettingsProject = group.project }) {
-                                    Text("项目设置")
+                                Row {
+                                    TextButton(onClick = { selectedSettingsProject = group.project }) { Text("项目设置") }
+                                    TextButton(onClick = { scope.launch { recover(group, true) } }) { Text("移除记录") }
+                                }
+                                LaunchedEffect(client, group, reloadKey) {
+                                    if (group.workspaces.any { !it.isMain }) recover(group, false)
+                                }
+                                runs.values.filter { it.projectId == group.project.id }.forEach { run ->
+                                    WorkspaceRemovalStatusCard(client, run,
+                                        onUpdate = { if (runs[run.projectId to run.targetId] == run) record(it) },
+                                        onOutput = { output = run },
+                                        onDismiss = { runs.remove(run.projectId to run.targetId) })
                                 }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text("工作区", style = MaterialTheme.typography.labelLarge,
@@ -684,7 +721,8 @@ internal fun ProjectsScreen(
                                         SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                                     }
-                                    workspace.removal?.let { offer ->
+                                    TextButton(onClick = { trust = workspace }) { Text("信任") }
+                                    workspace.removal?.takeUnless { runs[group.project.id to workspace.id]?.pending == true }?.let { offer ->
                                         TextButton(onClick = { removalOffer = offer }) { Text("移除") }
                                     }
                                 }
@@ -695,6 +733,7 @@ internal fun ProjectsScreen(
             }
         }
     }
+    trust?.let { workspace -> key(client, workspace) { TrustDialog(client, workspace) { trust = null } } }
     selectedSettingsProject?.let { project ->
         androidx.compose.runtime.key(client, project.id) {
             org.viosonlee.piweb.ui.ProjectSettingsDialog(
@@ -706,6 +745,10 @@ internal fun ProjectsScreen(
         androidx.compose.runtime.key(client, project.id) {
             org.viosonlee.piweb.ui.WorkspaceWorktreeDialog(
                 client, project, onRefresh = { reloadKey++ }, onDismiss = { selectedWorktreeProject = null },
+                onOpen = { workspace, session ->
+                    selectedWorktreeProject = null
+                    if (session == null) onOpenWorkspace(project, workspace) else onAgent(project, workspace, session)
+                },
             )
         }
     }
@@ -715,8 +758,7 @@ internal fun ProjectsScreen(
             onRun = { run ->
                 removalOffer = null
                 removalNotice = null
-                removalRun = run
-                if (run.status == org.viosonlee.piweb.api.WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
+                record(run)
             },
             onNeedsRefresh = { message ->
                 removalOffer = null

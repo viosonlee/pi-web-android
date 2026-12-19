@@ -102,7 +102,7 @@ private enum class ManagePage(val title: String) {
 }
 
 @Composable
-fun ManageScreen(client: PiWebClient, onBack: () -> Unit) {
+fun ManageScreen(client: PiWebClient, projectClient: PiWebClient = client, onBack: () -> Unit) {
     var page by remember { mutableStateOf(ManagePage.MENU) }
     when (page) {
         ManagePage.MENU -> Column(
@@ -122,7 +122,7 @@ fun ManageScreen(client: PiWebClient, onBack: () -> Unit) {
         }
         ManagePage.STATUS -> StatusPage(client) { page = ManagePage.MENU }
         ManagePage.MACHINES -> MachinesPage(client) { page = ManagePage.MENU }
-        ManagePage.PROJECTS -> ProjectsManagePage(client) { page = ManagePage.MENU }
+        ManagePage.PROJECTS -> ProjectsManagePage(projectClient) { page = ManagePage.MENU }
         ManagePage.PLUGINS -> PluginsPage(client) { page = ManagePage.MENU }
         ManagePage.PACKAGES -> PackagesPage(client) { page = ManagePage.MENU }
         ManagePage.CONFIG -> ConfigPage(client) { page = ManagePage.MENU }
@@ -509,20 +509,20 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                     ) {
                         OutlinedButton(onClick = {
                             scope.launch {
-                                runCatching { client.projectDirectories(newPath) }
+                                runCatching { client.projectDirectories(newPath, client.defaultMachineId) }
                                     .onSuccess {
                                         suggestions.clear()
                                         suggestions += it
                                     }
                                     .onFailure { error = it.message }
                             }
-                        }) { Text("候補検索") }
+                        }) { Text("查询目录") }
                         Checkbox(checked = createDir, onCheckedChange = { createDir = it })
                         Text("不存在则创建", fontSize = 13.sp)
                     }
                     OutlinedTextField(
                         value = newName, onValueChange = { newName = it },
-                        label = { Text("名前（任意）") }, singleLine = true,
+                        label = { Text("名称（可选）") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     )
                     Button(

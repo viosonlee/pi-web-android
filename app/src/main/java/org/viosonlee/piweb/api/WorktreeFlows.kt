@@ -5,6 +5,7 @@ import org.json.JSONObject
 internal data class WorktreePrep(
     val workspacePath: String,
     val manualRefs: List<String>?,
+    val branches: List<String> = emptyList(),
 )
 internal data class WorktreeCreated(val path: String, val warning: String?)
 
@@ -25,7 +26,21 @@ internal class WorktreeFlows(private val client: PiWebClient, private val projec
         val manual = result.optJSONObject("manual")?.optJSONArray("startingRefs")
         return WorktreePrep(result.getString("workspacePath"), manual?.let { refs ->
             List(refs.length(), refs::getString)
-        })
+        }, result.optJSONArray("branches")?.let { branches ->
+            List(branches.length(), branches::getString)
+        }.orEmpty())
+    }
+
+    suspend fun dispatch(base: String, purpose: String, configuredParent: String?): Pair<String, String> {
+        require(base.isNotBlank() && purpose.isNotBlank() && purpose.length <= 8000)
+        val input = JSONObject().put("base", base.trim()).put("description", purpose.trim())
+        configuredParent?.let { input.put("worktreeParent", it) }
+        val result = request("dispatch", input)
+        val workspace = requireNotNull(result.opt("workspaceId") as? String)
+        val session = requireNotNull(result.opt("sessionId") as? String)
+        machineWorkspacePath(client.defaultMachineId, projectId, workspace)
+        machineSessionPath(client.defaultMachineId, session)
+        return workspace to session
     }
 
     suspend fun create(destination: String, branch: String, base: String): WorktreeCreated {
@@ -38,7 +53,7 @@ internal class WorktreeFlows(private val client: PiWebClient, private val projec
         require(ref.isNotEmpty() && ref.toByteArray().size <= 1024) { "请输入有效的起始引用" }
         val result = request("create-worktree", JSONObject()
             .put("destination", location).put("branch", name).put("base", ref))
-        return WorktreeCreated(result.getString("path").also { require(it.isNotBlank()) },
+        return WorktreeCreated(requireNotNull(result.opt("path") as? String).also { require(isWorktreeDestination(it)) },
             (result.opt("warning") as? String)?.takeIf(String::isNotBlank))
     }
 
@@ -49,7 +64,7 @@ internal class WorktreeFlows(private val client: PiWebClient, private val projec
         val body = JSONObject().put("scope", "project").put("projectId", projectId)
             .put("revision", checkNotNull(revision) { "请先加载项目的 Workflows 能力" })
             .put("input", input)
-        return JSONObject(client.rawRequest("POST", "$prefix/paired-plugin-backends/workflows/projects/$scoped/$operation", jsonBody = body))
+        return JSONObject(client.rawRequest("POST", "$prefix/paired-plugin-backends/workflows/projects/$scoped/$operation", jsonBody = body, oneShot = operation != "prepare"))
     }
 }
 

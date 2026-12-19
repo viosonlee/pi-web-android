@@ -84,9 +84,14 @@ class WorkspaceGroupingTest {
                     "/pi-web-plugins/manifest.json" -> reply("""{"plugins":[{"id":"pi-web.terminal","backendRevision":"fixture-r"}]}""")
                     "/api/paired-plugin-backends/pi-web.terminal/projects/p/workspaces/main/terminal.list-runs" -> {
                         check(request.method == "POST")
-                        statusChecks.incrementAndGet()
-                        removed.set(true)
-                        reply("[${run("succeeded")}]")
+                        val input = org.json.JSONObject(request.body.readUtf8()).getJSONObject("input")
+                        // Automatic discovery is read-only. Only a check for this receipt may finish it.
+                        if (!input.has("terminalId")) reply("[]") else {
+                            check(input.getString("terminalId") == "term")
+                            statusChecks.incrementAndGet()
+                            removed.set(true)
+                            reply("[${run("succeeded")}]")
+                        }
                     }
                     else -> MockResponse().setResponseCode(404)
                 }

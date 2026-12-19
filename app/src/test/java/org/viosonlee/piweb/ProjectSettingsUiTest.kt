@@ -149,6 +149,124 @@ class ProjectSettingsUiTest {
         }
     }
 
+    @Test fun directoryChoiceAndOpenRequeryOnlyTheSelectedProject() {
+        MockWebServer().use { server ->
+            val created = java.util.concurrent.atomic.AtomicInteger()
+            val listed = AtomicBoolean()
+            val opened = AtomicReference<String>()
+            val project = """{"id":"p","name":"样本项目","path":"/repo"}"""
+            fun reply(body: String) = MockResponse().setBody(body)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path!!.substringBefore('?')) {
+                    "/api/machines" -> reply("""{"machines":[{"id":"pi","name":"远端"}]}""")
+                    "/api/machines/pi/projects" -> reply("[$project]")
+                    "/api/machines/pi/projects/p/workspaces" -> {
+                        val extra = if (listed.get()) """,{"id":"server-id","projectId":"p","path":"/resolved","isMain":false}""" else ""
+                        reply("""{"workspaces":[{"id":"main","projectId":"p","path":"/resolved","isMain":true},{"id":"malformed","projectId":"p","path":"/resolved"},{"id":"wrong","projectId":"p","path":"/chosen/X","isMain":false}$extra]}""")
+                    }
+                    "/api/machines/pi/project-directories" -> {
+                        if (request.requestUrl!!.queryParameter("q") == "/trees/") reply("""[{"path":"/chosen"}]""")
+                        else reply("[]")
+                    }
+                    "/api/machines/pi/projects/p/settings" -> reply("""{"project":$project,"worktreeFolder":{"path":"/trees","source":"suggested"}}""")
+                    "/api/machines/pi/pi-web-plugins/manifest.json" -> reply("""{"plugins":[{"id":"workflows","pairedRequestVersion":1,"backendRevision":"r"}]}""")
+                    "/api/machines/pi/paired-plugin-backends/workflows/projects/p/prepare" -> reply("""{"workspacePath":"/repo","manual":{"startingRefs":[]}}""")
+                    "/api/machines/pi/paired-plugin-backends/workflows/projects/p/create-worktree" -> {
+                        created.incrementAndGet()
+                        check(JSONObject(request.body.readUtf8()).getJSONObject("input").getString("destination") == "/chosen/X")
+                        reply("""{"path":"/resolved","warning":"检查日志"}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val gateway = PiWebClient(ServerProfile("fixture", server.url("/").toString(), ""))
+            val client = gateway.forMachine("pi")
+            ui.runOnUiThread {
+                ui.activity.setContent { PiWebTheme { Surface {
+                    ProjectsScreen(gateway, client, "服务", {}, {}, { _, w -> opened.set(w.id) }, {})
+                } } }
+            }
+            await("新建 Git 工作树")
+            ui.onNodeWithText("新建 Git 工作树").performClick()
+            await("默认目录：/trees")
+            ui.onNode(hasText("工作树名称") and hasSetTextAction()).performTextReplacement("X")
+            ui.onNodeWithText("浏览服务器目录").performClick()
+            await("/chosen")
+            ui.onNodeWithText("/chosen").performClick()
+            ui.onNodeWithText("使用此目录").performClick()
+            ui.onNode(hasText("/chosen/X") and hasSetTextAction()).assertExists()
+            ui.onNodeWithText("确认创建").performClick()
+            await("打开工作区")
+            ui.onNodeWithText("打开工作区").performClick()
+            await("尚未在此项目找到唯一匹配的工作区，请稍后重试打开。")
+            assertEquals(null, opened.get())
+            listed.set(true)
+            ui.onNodeWithText("打开工作区").performClick()
+            ui.waitUntil(5000) { opened.get() != null }
+            assertEquals("server-id", opened.get())
+            assertEquals(1, created.get())
+        }
+    }
+
+    @Test fun remoteTrustFailureDoesNotChangeValueAndRemovalOutputUsesExecutionWorkspace() {
+        MockWebServer().use { server ->
+            val changes = mutableListOf<Boolean>()
+            val requests = java.util.concurrent.LinkedBlockingQueue<String>()
+            val run = """{"id":"r","createdAt":"2026-04-03","projectId":"p","workspaceId":"main","terminalId":"t","status":"failed","origin":"core","metadata":{"pi.operation":"workspace.delete","target.workspaceId":"child","target.workspacePath":"/tree"}}"""
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path!!
+                    fun reply(body: String) = MockResponse().setBody(body)
+                    return when {
+                        path == "/api/machines" -> reply("""{"machines":[{"id":"pi","name":"远端"}]}""")
+                        !path.startsWith("/api/machines/pi/") -> MockResponse().setResponseCode(404)
+                        path.endsWith("/projects") -> reply("""[{"id":"p","name":"项目","path":"/repo"}]""")
+                        path.endsWith("/p/workspaces") -> reply("""{"workspaces":[{"id":"main","projectId":"p","path":"/repo","isMain":true},{"id":"child","projectId":"p","path":"/tree","isMain":false}]}""")
+                        path.endsWith("/p/workspaces/child/trust") -> {
+                            if (request.method == "PUT") {
+                                changes.add(JSONObject(request.body.readUtf8()).getBoolean("trusted"))
+                                if (changes.size == 1) return MockResponse().setResponseCode(403)
+                            }
+                            val value = changes.size == 2
+                            reply("""{"path":"/tree","trusted":$value,"decision":$value}""")
+                        }
+                        path.endsWith("manifest.json") -> reply("""{"plugins":[{"id":"pi-web.terminal","backendRevision":"r"}]}""")
+                        path.endsWith("/main/terminal.list-runs") -> reply("[$run]")
+                        path.endsWith("/child/terminal.list-runs") -> reply("[]")
+                        path.endsWith("/main/terminal.list") -> {
+                            requests.add(path)
+                            reply("""[{"id":"wrong","name":"第一个"},{"id":"t","name":"移除任务"}]""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val gateway = PiWebClient(ServerProfile("test", server.url("/").toString(), ""))
+            val client = gateway.forMachine("pi")
+            ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface {
+                ProjectsScreen(gateway, client, "服务", {}, {}, { _, _ -> }, {})
+            } } } }
+            await("查看输出")
+            ui.onAllNodesWithText("信任")[1].performClick()
+            await("信任工作区")
+            ui.onNodeWithText("信任工作区").performClick()
+            await("重新读取")
+            ui.onNodeWithText("未信任").assertExists()
+            ui.onNodeWithText("重新读取").performClick()
+            await("信任工作区")
+            ui.onNodeWithText("信任工作区").performClick()
+            await("撤销信任")
+            ui.onNodeWithText("撤销信任").performClick()
+            await("未信任")
+            assertEquals(listOf(true,true,false), changes)
+            ui.onNodeWithText("关闭").performClick()
+            ui.onNodeWithText("查看输出").performClick()
+            await("移除任务")
+            assertEquals(1, requests.size)
+            ui.runOnUiThread { ui.activity.setContent {} }
+        }
+    }
+
     private fun await(label: String) =
         ui.waitUntil(10000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
 }

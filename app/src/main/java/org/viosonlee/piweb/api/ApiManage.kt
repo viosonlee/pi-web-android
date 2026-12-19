@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-private fun machinePrefix(machineId: String): String = "api/machines/${enc(machineId)}"
+private fun machinePrefix(machineId: String): String = machineApiPath(machineId)
 
 // ---- モデル ----
 
@@ -340,7 +340,7 @@ suspend fun PiWebClient.addProject(
     path: String,
     name: String?,
     create: Boolean,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): Project {
     val body = JSONObject().put("path", path).put("create", create)
     if (!name.isNullOrBlank()) body.put("name", name)
@@ -348,20 +348,20 @@ suspend fun PiWebClient.addProject(
     return Project(o.optString("id"), o.optString("name"), o.optString("path"))
 }
 
-suspend fun PiWebClient.closeProject(projectId: String, machineId: String = "local") {
-    rawRequest("DELETE", "${machinePrefix(machineId)}/projects/${enc(projectId)}")
+suspend fun PiWebClient.closeProject(projectId: String, machineId: String = defaultMachineId) {
+    rawRequest("DELETE", machineProjectPath(machineId, projectId))
 }
 
 /** 追加ダイアログ用のディレクトリ候補。 */
 suspend fun PiWebClient.projectDirectories(
     query: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): List<String> {
     val array = JSONArray(
-        rawRequest("GET", "${machinePrefix(machineId)}/project-directories?q=${enc(query)}"),
+        rawRequest("GET", "${machineApiPath(machineId)}/project-directories?q=${enc(query)}"),
     )
     return List(array.length()) { i ->
-        array.optJSONObject(i)?.optString("path") ?: array.optString(i)
+        (array.optJSONObject(i)?.opt("path") as? String).orEmpty()
     }.filter { it.isNotBlank() }
 }
 

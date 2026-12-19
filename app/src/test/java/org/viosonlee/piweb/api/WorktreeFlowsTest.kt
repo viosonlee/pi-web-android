@@ -8,6 +8,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WorktreeFlowsTest {
+    @Test fun agentDispatchUsesConfiguredParentAndReturnsExactConversation() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"plugins":[{"id":"workflows","pairedRequestVersion":1,"backendRevision":"r"}]}"""))
+            server.enqueue(MockResponse().setBody("""{"workspacePath":"/repo","branches":["main"]}"""))
+            server.enqueue(MockResponse().setBody("""{"workspaceId":"root","sessionId":"abc"}"""))
+            val api = WorktreeFlows(PiWebClient(ServerProfile("test", server.url("/").toString(),"")).forMachine("east"),"repo")
+            assertEquals(listOf("main"), api.prepare().branches)
+            assertEquals("root" to "abc", api.dispatch("HEAD", "实现筛选", "/trees"))
+            server.takeRequest()
+            server.takeRequest()
+            val request = server.takeRequest()
+            assertEquals("/api/machines/east/paired-plugin-backends/workflows/projects/repo/dispatch", request.path)
+            val data = JSONObject(request.body.readUtf8()).getJSONObject("input")
+            assertEquals("实现筛选", data.getString("description"))
+            assertEquals("/trees", data.getString("worktreeParent"))
+        }
+    }
     @Test fun remoteCreationUsesRemoteManifestAndProjectScopedVerifiedOperation() = runBlocking {
         MockWebServer().use { s ->
             s.enqueue(MockResponse().setBody("""{"plugins":[{"id":"workflows","backendRevision":"revision","pairedRequestVersion":1}]}"""))

@@ -70,10 +70,19 @@ class PiWebClient private constructor(
         path: String,
         jsonBody: JSONObject? = null,
         textBody: String? = null,
+        oneShot: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
         val builder = requestBuilder(path)
         when {
-            jsonBody != null -> builder.method(method, jsonBody.toString().toRequestBody(JSON_MEDIA))
+            jsonBody != null -> {
+                val payload = jsonBody.toString().toRequestBody(JSON_MEDIA)
+                builder.method(method, if (!oneShot) payload else object : RequestBody() {
+                    override fun contentType() = payload.contentType()
+                    override fun contentLength() = payload.contentLength()
+                    override fun isOneShot() = true
+                    override fun writeTo(sink: okio.BufferedSink) = payload.writeTo(sink)
+                })
+            }
             textBody != null -> builder.method(
                 method,
                 textBody.toRequestBody("text/plain; charset=utf-8".toMediaType()),
@@ -208,11 +217,15 @@ class PiWebClient private constructor(
         }
     }
 
-    suspend fun workspaces(projectId: String, machineId: String = defaultMachineId): List<Workspace> {
+    suspend fun workspaces(
+        projectId: String, machineId: String = defaultMachineId, requireIdentity: Boolean = false,
+    ): List<Workspace> {
         val root = JSONObject(getJson("${machineProjectPath(machineId, projectId)}/workspaces"))
         val array = root.optJSONArray("workspaces") ?: JSONArray()
-        return List(array.length()) { i ->
+        return (0 until array.length()).mapNotNull { i ->
             val o = array.getJSONObject(i)
+            if (requireIdentity && (o.opt("projectId") != projectId || o.opt("isMain") !is Boolean ||
+                    o.opt("path") !is String || o.opt("id") !is String)) return@mapNotNull null
             Workspace(
                 id = o.getString("id"),
                 projectId = o.optString("projectId", projectId),
