@@ -102,12 +102,19 @@ internal data class ScheduleItem(
     val id: String, val title: String, val description: String, val conversation: ScheduledConversationRef? = null,
 )
 
-internal suspend fun PiWebClient.resolveScheduledConversation(ref: ScheduledConversationRef): ResolvedScheduledConversation? {
+internal suspend fun PiWebClient.resolveScheduledConversation(ref: ScheduledConversationRef): ResolvedScheduledConversation? =
+    resolveScopedConversation(ref, expectedCwd = null)
+
+/** Resolve a stored target against current records before entering a workspace or session. */
+internal suspend fun PiWebClient.resolveScopedConversation(
+    ref: ScheduledConversationRef, expectedCwd: String?,
+): ResolvedScheduledConversation? {
     if (ref.machineId != defaultMachineId ||
         listOf(ref.projectId, ref.workspaceId, ref.sessionId).any(String::isBlank)) return null
     val project = projects().singleOrNull { it.id == ref.projectId } ?: return null
     val workspace = workspaces(project.id, requireIdentity = true).singleOrNull {
-        it.id == ref.workspaceId && it.projectId == project.id && it.path.isNotBlank()
+        it.id == ref.workspaceId && it.projectId == project.id && it.path.isNotBlank() &&
+            (expectedCwd == null || it.path == expectedCwd)
     } ?: return null
     val session = sessions(workspace.path).singleOrNull {
         it.id == ref.sessionId && it.cwd == workspace.path

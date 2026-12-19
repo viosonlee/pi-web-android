@@ -92,10 +92,12 @@ import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.api.SessionStatus
 import org.viosonlee.piweb.api.SessionTreeSnapshot
 import org.viosonlee.piweb.api.SlashCommandInfo
+import org.viosonlee.piweb.api.ScheduledConversationRef
 import org.viosonlee.piweb.api.TranscriptHistoryPage
 import org.viosonlee.piweb.api.Workspace
 import org.viosonlee.piweb.api.mergeFreshTail
 import org.viosonlee.piweb.api.prependEarlier
+import org.viosonlee.piweb.api.resolveScopedConversation
 import org.viosonlee.piweb.ui.TranscriptViewport
 import org.viosonlee.piweb.ui.restoreTranscriptRow
 import org.viosonlee.piweb.api.chatAnswerDialog
@@ -222,35 +224,67 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
     var machineId by remember(gateway) { mutableStateOf(LOCAL_MACHINE_ID) }
     val client = remember(gateway, machineId) { gateway.forMachine(machineId) }
     var updates by remember { mutableStateOf<UpdateMode?>(UpdateMode.Startup) }
-    fun viewResult(target: CompletionTarget) {
-        consumed()
-        if (currentCredentialOk && profile.baseUrl == target.server) {
-            machineId = target.machine
-            val project = Project(target.project, target.project, target.cwd)
-            val workspace = Workspace(target.workspace, target.project, target.cwd, "", false)
-            screen = Screen.Chat(target.ref(), project, workspace)
-        } else {
-            authError = "请先连接任务所在的服务器"
-            screen = Screen.Settings
-        }
-    }
+    var approvedResult by remember(destination) { mutableStateOf(false) }
+    var resultError by remember { mutableStateOf<String?>(null) }
+    val completionScope by androidx.compose.runtime.rememberUpdatedState(screen to machineId)
     destination?.takeUnless { profileBusy }?.let { target ->
         val current = screen
         val sameChat = current is Screen.Chat && profile.baseUrl == target.server &&
-            machineId == target.machine && current.session.id == target.session && current.session.cwd == target.cwd
+            machineId == target.machine && current.project.id == target.project && current.workspace.id == target.workspace &&
+            current.session.id == target.session && current.session.cwd == target.cwd
         if (sameChat) {
             LaunchedEffect(target) { consumed() }
-        } else if (current is Screen.Chat || current is Screen.Files || current is Screen.Terminal) {
+        } else if (!approvedResult && (current is Screen.Chat || current is Screen.Files || current is Screen.Terminal)) {
             AlertDialog(
                 onDismissRequest = consumed,
                 title = { Text("打开任务结果？") },
                 text = { Text("将离开当前页面，尚未保存的内容可能丢失。") },
                 dismissButton = { TextButton(onClick = consumed) { Text("留在此页") } },
-                confirmButton = { TextButton(onClick = { viewResult(target) }) { Text("查看会话") } },
+                confirmButton = { TextButton(onClick = { approvedResult = true }) { Text("查看会话") } },
             )
         } else {
-            LaunchedEffect(target) { viewResult(target) }
+            LaunchedEffect(target, gateway) {
+                resultError = null
+                if (!currentCredentialOk || profile.baseUrl != target.server) {
+                    authError = "请先连接任务所在的服务器"
+                    screen = Screen.Settings
+                    consumed()
+                    return@LaunchedEffect
+                }
+                val startedAt = completionScope
+                try {
+                    val resolved = gateway.forMachine(target.machine).resolveScopedConversation(
+                        ScheduledConversationRef(target.machine, target.project, target.workspace, target.session), target.cwd,
+                    )
+                    ensureActive()
+                    if (completionScope == startedAt) {
+                        if (resolved == null) resultError = "找不到通知对应的工作区或会话。"
+                        else {
+                            machineId = target.machine
+                            screen = Screen.Chat(resolved.session, resolved.project, resolved.workspace)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (completionScope == startedAt) resultError = "无法核实通知对应的会话，请检查服务器连接。"
+                }
+                consumed()
+            }
+            AlertDialog(
+                onDismissRequest = consumed,
+                title = { Text("正在核对任务会话…") },
+                confirmButton = { TextButton(onClick = consumed) { Text("取消") } },
+            )
         }
+    }
+    resultError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { resultError = null },
+            title = { Text("未打开任务结果") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { resultError = null }) { Text("确定") } },
+        )
     }
     updates?.let { mode ->
         val current = screen as? Screen.Sessions
@@ -833,12 +867,23 @@ internal fun ChatScreen(
         return TranscriptViewport(row.index - header, -row.offset)
     }
 
-    fun invalidateEarlierReads() {
+    fun invalidateEarlierReads(clearError: Boolean = true) {
         historyRequests.advance()
         earlierJob?.cancel()
         earlierJob = null
         historyBusy = false
-        historyError = null
+        if (clearError) historyError = null
+    }
+
+    fun pauseArchivedPagination() {
+        historyReady = false
+        invalidateEarlierReads(clearError = false)
+    }
+
+    fun reloadArchived() {
+        // Invalidate at the click, before Compose starts the new effect.
+        pauseArchivedPagination()
+        branchEpoch++
     }
 
     fun loadEarlier() {
@@ -943,18 +988,37 @@ internal fun ChatScreen(
 
     LaunchedEffect(client, session.id, branchEpoch, session.archived) {
         if (session.archived) {
+            val requestedBranch = branchEpoch
+            pauseArchivedPagination()
             try {
                 val page = client.earlierTranscript(session)
                 ensureActive()
-                history = page
-                historyReady = true
+                if (requestedBranch != branchEpoch) return@LaunchedEffect
+                val followTail = messages.isEmpty() || !listState.canScrollForward
+                val anchor = if (followTail) null else viewport()
+                val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
+                val merged = history.mergeFreshTail(page)
+                history = merged
                 messages.clear()
-                messages += page.messages
+                messages += merged.messages
+                historyReady = true
+                historyError = null
                 error = null
-                tailScroll++
+                val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
+                if (index >= 0 && anchor != null) {
+                    listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
+                } else {
+                    tailScroll++
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) { error = "无法读取已归档会话" }
+            } catch (_: Exception) {
+                if (requestedBranch == branchEpoch) {
+                    // Keep the last known transcript and allow older pages again if it exists.
+                    historyReady = history != null
+                    error = "无法读取已归档会话"
+                }
+            }
             return@LaunchedEffect
         }
         runCatching { models = client.chatModels(session) }
@@ -1211,7 +1275,7 @@ internal fun ChatScreen(
                     }
                 }) { Text("停止", color = MaterialTheme.colorScheme.error) }
             }
-            if (session.archived) ReloadButton { branchEpoch++ }
+            if (session.archived) ReloadButton(reload = ::reloadArchived)
             else MoreActions("会话选项") { close ->
                 DropdownMenuItem(text = { Text("选择模型") }, onClick = { close(); showModels = true })
                 DropdownMenuItem(text = { Text("思考等级") }, onClick = { close(); showThinking = true })

@@ -32,6 +32,7 @@ import org.viosonlee.piweb.api.WorktreeFlows
 import org.viosonlee.piweb.api.WorktreePrep
 import org.viosonlee.piweb.api.isWorktreeDestination
 import org.viosonlee.piweb.api.projectSettings
+import org.viosonlee.piweb.api.validateManualWorktreeCreation
 import org.viosonlee.piweb.api.worktreeBranchSuggestion
 import org.viosonlee.piweb.api.worktreeDestinationSuggestion
 import org.viosonlee.piweb.api.worktreeFolderName
@@ -175,16 +176,31 @@ internal fun WorkspaceWorktreeDialog(
                     isWorktreeDestination(destination.trim()) && branch.isNotBlank()),
                 onClick = {
                     if (!busy && !attempted) {
+                        val destinationInput = destination
+                        val branchInput = branch
+                        val baseInput = base
+                        val isAgent = agent
+                        val purposeInput = purpose
+                        val parentInput = configuredParent
+                        if (!isAgent) {
+                            try {
+                                validateManualWorktreeCreation(destinationInput, branchInput, baseInput)
+                            } catch (e: IllegalArgumentException) {
+                                message = e.message ?: "请检查工作树创建参数"
+                                return@TextButton
+                            }
+                        }
+                        message = null
                         busy = true
                         attempted = true
                         scope.launch {
                             try {
-                                if (agent) {
-                                    conversation = api.dispatch(base, purpose, configuredParent)
+                                if (isAgent) {
+                                    conversation = api.dispatch(baseInput, purposeInput, parentInput)
                                     message = "已启动 Agent 会话"
                                     return@launch
                                 }
-                                val result = api.create(destination, branch, base)
+                                val result = api.create(destinationInput, branchInput, baseInput)
                                 createdPath = result.path
                                 onRefresh()
                                 message = "工作树已创建：${result.path}" +

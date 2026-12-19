@@ -91,4 +91,24 @@ class TaskPluginsTest {
             assertEquals(0, server.requestCount)
         }
     }
+
+    @Test fun notificationLookupPreservesExplicitRootAndRejectsMovedWorkspaceBeforeReadingItsSessions() = runBlocking {
+        MockWebServer().use { server ->
+            val projectRow = """[{"id":"p","name":"当前项目","path":"/fixture"}]"""
+            val workspaceRow = """{"workspaces":[{"id":"w","projectId":"p","path":"/fixture","isMain":true,"effectiveConfig":{"uploads":{"defaultFolder":""}}}]}"""
+            val ref = ScheduledConversationRef("far", "p", "w", "s")
+            server.enqueue(MockResponse().setBody(projectRow))
+            server.enqueue(MockResponse().setBody(workspaceRow))
+            assertNull(client(server).resolveScopedConversation(ref, "/path-recorded-in-notification"))
+            assertEquals(2, server.requestCount)
+            server.enqueue(MockResponse().setBody(projectRow))
+            server.enqueue(MockResponse().setBody(workspaceRow))
+            server.enqueue(MockResponse().setBody("""[{"id":"s","cwd":"/fixture","archived":true}]"""))
+            val resolved = requireNotNull(client(server).resolveScopedConversation(ref, "/fixture"))
+            assertEquals("", resolved.workspace.uploadsFolder)
+            assertEquals("当前项目", resolved.project.name)
+            assertTrue(resolved.session.archived)
+            assertEquals(5, server.requestCount)
+        }
+    }
 }

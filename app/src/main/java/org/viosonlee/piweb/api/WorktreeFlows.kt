@@ -47,10 +47,7 @@ internal class WorktreeFlows(private val client: PiWebClient, private val projec
         val location = destination.trim()
         val name = branch.trim()
         val ref = base.trim()
-        require(isWorktreeDestination(location)) { "请输入服务器上的绝对路径，末尾须是目录名" }
-        require(name.isNotEmpty() && !name.startsWith("-") && name != "HEAD" &&
-            name.toByteArray().size <= 1024) { "请输入有效的新分支名" }
-        require(ref.isNotEmpty() && ref.toByteArray().size <= 1024) { "请输入有效的起始引用" }
+        validateManualWorktreeCreation(location, name, ref)
         val result = request("create-worktree", JSONObject()
             .put("destination", location).put("branch", name).put("base", ref))
         return WorktreeCreated(requireNotNull(result.opt("path") as? String).also { require(isWorktreeDestination(it)) },
@@ -66,6 +63,15 @@ internal class WorktreeFlows(private val client: PiWebClient, private val projec
             .put("input", input)
         return JSONObject(client.rawRequest("POST", "$prefix/paired-plugin-backends/workflows/projects/$scoped/$operation", jsonBody = body, oneShot = operation != "prepare"))
     }
+}
+
+internal fun validateManualWorktreeCreation(destination: String, branch: String, base: String) {
+    val name = branch.trim()
+    val ref = base.trim()
+    require(isWorktreeDestination(destination.trim())) { "请输入服务器上的绝对路径，末尾须是目录名" }
+    require(name.isNotEmpty() && !name.startsWith("-") && name != "HEAD" &&
+        name.toByteArray().size <= 1024) { "请输入有效的新分支名" }
+    require(ref.isNotEmpty() && ref.toByteArray().size <= 1024) { "请输入有效的起始引用" }
 }
 
 private fun isWindowsWorktreePath(path: String): Boolean =

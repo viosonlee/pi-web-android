@@ -73,7 +73,8 @@ class WorkspaceUploadUiTest {
             }
             await("确认上传 2 个文件")
             ui.onNodeWithText("workspace/preferred", substring = false).assertExists()
-            ui.onNode(hasText("目标目录") and hasSetTextAction()).performTextClearance()
+            ui.onNode(hasText("目标目录") and hasSetTextAction()).performTextReplacement("   ")
+            ui.onNodeWithText("实际目录：工作区根目录；不覆盖同名文件").assertExists()
             assertTrue(requests.none { it.method == "PUT" })
             ui.onNodeWithText("上传", substring = false).performClick()
             await("上传结果")
@@ -150,16 +151,19 @@ class WorkspaceUploadUiTest {
             await("确认上传 2 个文件")
             ui.onNodeWithText("gateway/uploads", substring = false).assertExists()
             val target = ui.onNode(hasText("目标目录") and hasSetTextAction())
-            target.performTextReplacement("../invalid")
-            ui.onNodeWithText("上传", substring = false).assertIsNotEnabled()
+            for (invalid in listOf("  ../invalid ", " /absolute ", " C:/drive ", " a\\b ")) {
+                target.performTextReplacement(invalid)
+                ui.onNodeWithText("上传", substring = false).assertIsNotEnabled()
+            }
             assertTrue(requests.none { it.method == "PUT" })
-            target.performTextReplacement("chosen/sub")
+            target.performTextReplacement("  Chosen/Quarter  Two  ")
+            ui.onNodeWithText("实际目录：Chosen/Quarter  Two；不覆盖同名文件").assertExists()
             ui.onNode(hasText("创建缺少的目录") and isToggleable()).assertIsOn().performClick()
             ui.onNodeWithText("上传", substring = false).assertIsEnabled().performClick()
             await("上传结果")
             assertEquals(2, ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
             val writes = requests.filter { it.method == "PUT" }
-            assertEquals(listOf("chosen/sub/one.bin", "chosen/sub/two.bin"), writes.map { it.requestUrl?.queryParameter("path") })
+            assertEquals(listOf("Chosen/Quarter  Two/one.bin", "Chosen/Quarter  Two/two.bin"), writes.map { it.requestUrl?.queryParameter("path") })
             assertTrue(writes.all { it.requestUrl?.queryParameter("createDirs") == "false" })
             assertTrue(writes.all { it.requestUrl?.queryParameter("overwrite") == "false" })
             assertEquals(1, requests.count { it.requestUrl?.encodedPath == "/api/config" })

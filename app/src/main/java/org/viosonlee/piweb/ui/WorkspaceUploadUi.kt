@@ -128,7 +128,11 @@ internal fun workspaceUploadControl(
         var names by remember(selected) { mutableStateOf(selected.files.map(PickedUpload::suggestedName)) }
         var directory by remember(selected) { mutableStateOf(selected.directory) }
         var createDirs by remember(selected) { mutableStateOf(true) }
-        val destinationError = runCatching { uploadBatchDestinations(directory, names) }.exceptionOrNull()
+        val destination = runCatching {
+            normalizeUploadReviewDirectory(directory).also { uploadBatchDestinations(it, names) }
+        }
+        val destinationError = destination.exceptionOrNull()
+        val confirmedDirectory = destination.getOrNull()
         AlertDialog(
             onDismissRequest = { review = null },
             title = { Text("确认上传 ${selected.files.size} 个文件") },
@@ -140,7 +144,13 @@ internal fun workspaceUploadControl(
                                 value = directory,
                                 onValueChange = { directory = it },
                                 label = { Text("目标目录") },
-                                supportingText = { Text("工作区相对路径，留空为根目录；不覆盖同名文件") },
+                                supportingText = {
+                                    val actual = confirmedDirectory?.let {
+                                        if (it.isEmpty()) "工作区根目录" else it
+                                    }
+                                    Text(actual?.let { "实际目录：$it；不覆盖同名文件" }
+                                        ?: "工作区相对路径，留空为根目录；不覆盖同名文件")
+                                },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -171,9 +181,8 @@ internal fun workspaceUploadControl(
                 }
             },
             confirmButton = {
-                Button(enabled = destinationError == null, onClick = {
-                    if (active == null) {
-                        val confirmedDirectory = directory
+                Button(enabled = confirmedDirectory != null, onClick = {
+                    if (active == null && confirmedDirectory != null) {
                         val batch = WorkspaceUploadBatch(client, projectId, workspaceId, confirmedDirectory,
                             selected.files.mapIndexed { i, file ->
                                 WorkspaceUploadSource(names[i].trim(), file.size) {

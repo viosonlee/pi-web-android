@@ -229,6 +229,9 @@ class MobileFlowTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     startup.request(request)
                     return when (request.requestUrl!!.pathSegments.last()) {
+                        "projects" -> MockResponse().setBody("""[{"id":"p","name":"通知项目","path":"/work"}]""")
+                        "workspaces" -> MockResponse().setBody("""{"workspaces":[{"id":"w","projectId":"p","path":"/work","isMain":true}]}""")
+                        "sessions" -> MockResponse().setBody("""[{"id":"s","cwd":"/work","name":"已打开任务","archived":false}]""")
                         "events" -> socket { startup.mark("fixture WebSocket opened") }
                         "transcript-snapshot" -> {
                             paths.add(request.path!!)
@@ -262,6 +265,45 @@ class MobileFlowTest {
             ui.onNodeWithContentDescription("返回").performClick()
             waitText("已归档")
             ui.waitForIdle()
+        }
+    }
+
+    @Test fun notificationTapOpensNewlyArchivedSessionReadOnlyWithCurrentProject() {
+        MockWebServer().use { server ->
+            val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = checkNotNull(request.requestUrl).encodedPath
+                    paths.add(path)
+                    return when (path) {
+                        "/api/machines/far/projects" ->
+                            MockResponse().setBody("""[{"id":"p","name":"通知归档项目","path":"/work"}]""")
+                        "/api/machines/far/projects/p/workspaces" ->
+                            MockResponse().setBody("""{"workspaces":[{"id":"w","projectId":"p","path":"/work","label":"真实工作区","isMain":true,"effectiveConfig":{"uploads":{"defaultFolder":""}}}]}""")
+                        "/api/machines/far/sessions" ->
+                            MockResponse().setBody("""[{"id":"s","cwd":"/work","name":"归档任务会话","archived":true}]""")
+                        "/api/machines/far/sessions/s/messages" ->
+                            MockResponse().setBody("""{"start":0,"total":1,"messages":[{"role":"user","content":"旧任务只读消息"}]}""")
+                        else -> MockResponse().setBody("[]")
+                    }
+                }
+            }
+            val target = CompletionTarget(server.url("/").toString().trimEnd('/'), "far", "p", "w", "/work", "s")
+            ui.activity.getSharedPreferences("servers", Context.MODE_PRIVATE).edit()
+                .putString("baseUrl", target.server).putString("cookie", "pi_auth=fixture").commit()
+            ui.activityRule.scenario.recreate()
+            waitText("项目")
+            val pending = ui.activity.getSharedPreferences("pi-web-completion", Context.MODE_PRIVATE)
+            pending.edit().putString("open:archived", target.encode()).commit()
+            val intent = Intent(ui.activity, MainActivity::class.java).putExtra("pi-web-completion", "archived")
+            ui.runOnUiThread { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(ui.activity, intent) }
+            waitText("旧任务只读消息")
+            ui.onNodeWithText("归档任务会话").assertExists()
+            ui.onNodeWithContentDescription("发送").assertDoesNotExist()
+            assertFalse(paths.any { it.endsWith("/events") || it.endsWith("/transcript-snapshot") })
+            ui.onNodeWithContentDescription("返回").performClick()
+            waitText("通知归档项目")
+            render {}
         }
     }
 

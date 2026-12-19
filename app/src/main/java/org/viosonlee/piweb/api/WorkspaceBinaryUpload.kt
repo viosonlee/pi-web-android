@@ -69,7 +69,16 @@ internal suspend fun PiWebClient.gatewayUploadFolder(): String = suspendCancella
     })
 }
 
-/** Empty is the workspace root. Preserve actual text; never normalize invalid paths. */
+/** Trim the same outer spacing as Web without hiding a raw control character. */
+internal fun normalizeUploadReviewDirectory(directory: String): String {
+    require(directory.length <= 4096 && directory.none { it.isISOControl() }) {
+        "上传目录必须是工作区内的相对路径（留空为根目录）"
+    }
+    // ECMAScript trim also removes the Unicode byte order mark.
+    return directory.trim { it.isWhitespace() || it == '\uFEFF' }.also(::validateUploadDirectory)
+}
+
+/** Empty is the workspace root. Validate the exact directory passed to the upload batch. */
 internal fun validateUploadDirectory(directory: String) {
     require(directory.length <= 4096 && (directory.isEmpty() || (
         directory.split('/').all { part ->

@@ -158,6 +158,18 @@ class WorkspaceBinaryUploadTest {
         assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports/../other", "file.bin") }
     }
 
+    @Test
+    fun reviewOnlyTrimsOuterSpacingAndNeverHidesUnsafeRawPaths() {
+        assertEquals("", normalizeUploadReviewDirectory("    "))
+        assertEquals("", normalizeUploadReviewDirectory(""))
+        assertEquals("Reports/Quarter  Two", normalizeUploadReviewDirectory("  Reports/Quarter  Two   "))
+        assertEquals("中文", normalizeUploadReviewDirectory("\u00A0中文\uFEFF"))
+        for (bad in listOf("  /reports ", "  ~/reports ", "  C:/reports ", "  ../reports  ",
+            " a/../b ", " a//b ", " a/./b ", " a\\b ", " \ta ", "a\n ", " a\u0000b ")) {
+            assertThrows(IllegalArgumentException::class.java) { normalizeUploadReviewDirectory(bad) }
+        }
+    }
+
     private fun gateway(server: MockWebServer) =
         PiWebClient(ServerProfile("gateway", server.url("/").toString(), "pi_auth=example"))
 
