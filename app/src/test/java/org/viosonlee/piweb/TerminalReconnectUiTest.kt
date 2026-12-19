@@ -23,6 +23,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.ui.PiWebTheme
@@ -35,6 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalReconnectUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 

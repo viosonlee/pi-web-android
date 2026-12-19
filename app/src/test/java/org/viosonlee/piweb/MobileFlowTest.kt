@@ -168,8 +168,15 @@ class MobileFlowTest {
             ui.onNodeWithText("旧名称").assertExists()
             ui.onNodeWithText(" 新名称 ").assertExists()
             assertEquals(listOf("新名称"), names.toList())
-            ui.onNodeWithText("保存").performClick()
-            waitText("会话已重命名")
+            val retrySave = hasText("保存") and hasClickAction() and isEnabled()
+            ui.waitUntil(5000) { ui.onAllNodes(retrySave).fetchSemanticsNodes().size == 1 }
+            ui.onNode(retrySave).performClick()
+            // The lasting success evidence is the renamed row and the second request, not a transient toast.
+            ui.waitUntil(5000) {
+                names.size == 2 &&
+                    ui.onAllNodesWithText("旧名称").fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText("新名称").fetchSemanticsNodes().isNotEmpty()
+            }
             ui.onNodeWithText("新名称").assertExists()
             ui.onNodeWithText("旧名称").assertDoesNotExist()
             assertEquals(listOf("新名称", "新名称"), names.toList())

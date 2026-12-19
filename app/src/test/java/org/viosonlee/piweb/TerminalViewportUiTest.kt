@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.ui.PiWebTheme
@@ -35,6 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class TerminalViewportUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
@@ -79,7 +82,11 @@ class TerminalViewportUiTest {
             val before = open.getInt("rows")
             assertTrue(before > 5)
             ui.runOnUiThread { height.intValue = 410 }
-            ui.waitUntil(7000) { sizes.any { it.getInt("rows") <= before - 5 } }
+            try {
+                ui.waitUntil(7000) { sizes.any { it.getInt("rows") <= before - 5 } }
+            } catch (timeout: ComposeTimeoutException) {
+                throw AssertionError("PTY size did not shrink: open=$open, resize=$sizes", timeout)
+            }
             val changed = sizes.last { it.getInt("rows") <= before - 5 }
             assertEquals(open.getInt("cols"), changed.getInt("cols"))
             assertEquals(1, opens.size)

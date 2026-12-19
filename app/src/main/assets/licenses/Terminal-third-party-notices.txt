@@ -1,0 +1,17 @@
+This app incorporates selected sources from the Termux terminal-emulator and
+terminal-view libraries at v0.118.0 (6e2689f55295fa444be8ac8592c527c2c5ef3253):
+https://github.com/termux/termux-app/tree/v0.118.0
+
+Only the Apache-2.0 terminal libraries are used, not the GPLv3-only Termux app.
+License exceptions: https://github.com/termux/termux-app/blob/v0.118.0/LICENSE.md
+Maintainer confirmation: https://github.com/termux/termux-app/discussions/4642
+
+These files retain original notices. They descend from Android Terminal
+Emulator by Jack Palevich and contributions by Fredrik Fornwall and the Termux
+project contributors. WcWidth also credits the jquast/wcwidth project and
+retains the original source notice. See Apache-2.0-Termux-Terminal.txt and
+MIT-wcwidth.txt in this directory.
+
+PI WEB Android modified TerminalEmulator to remove the local TerminalSession
+callback interface in favor of a focused RemoteTerminalClient; no Termux
+application, JNI, or local process-launching files are included.

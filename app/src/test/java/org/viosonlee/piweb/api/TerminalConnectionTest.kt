@@ -73,6 +73,32 @@ class TerminalConnectionTest {
         assertNull(TerminalGeometry.measure(648, 488, 4, Float.NaN, 16f))
     }
 
+    @Test fun typedOutputPreservesReplayMarkersAndRejectsMalformedFrames() {
+        val frames = mutableListOf<TerminalOutputFrame>()
+        val legacy = mutableListOf<String>()
+        val connection = TerminalConnection(
+            onOutput = { legacy += it }, onExit = {}, onError = {}, onClosed = {},
+            onOutputFrame = { frames += it },
+        )
+        connection.handleMessage("""{"kind":"ready"}""")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"\u001b[","replay":true,"replayComplete":false}}""")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"2;4H","replay":true,"replayComplete":false}}""")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"","replay":true,"replayComplete":true}}""")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"live","replay":false}}""")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"legacy"}}""")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"invalid","replay":true}}""")
+        connection.handleClosed("closed")
+        connection.handleMessage("""{"kind":"data","data":{"type":"output","data":"late"}}""")
+        assertEquals(listOf(
+            TerminalOutputFrame.Replay("\u001b[", false),
+            TerminalOutputFrame.Replay("2;4H", false),
+            TerminalOutputFrame.Replay("", true),
+            TerminalOutputFrame.Live("live"),
+            TerminalOutputFrame.Live("legacy"),
+        ), frames)
+        assertEquals(emptyList<String>(), legacy)
+    }
+
     private fun terminal(size: TerminalGeometry) = TerminalConnection(
         onOutput = {}, onExit = {}, onError = {}, onClosed = {}, initialGeometry = size,
     )

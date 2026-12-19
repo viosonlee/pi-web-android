@@ -99,15 +99,16 @@ class TerminalApi(
         terminalId: String,
         cols: Int = 100,
         rows: Int = 40,
-        onOutput: (String) -> Unit,
+        onOutput: (String) -> Unit = {},
         onExit: (Int?) -> Unit,
         onError: (String) -> Unit,
         onClosed: (String) -> Unit,
         onReady: () -> Unit = {},
         onCloseDetails: ((WebSocketClosure) -> Unit)? = null,
+        onOutputFrame: ((TerminalOutputFrame) -> Unit)? = null,
     ): TerminalConnection {
         val revision = revision()
-        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady, TerminalGeometry(cols, rows), onCloseDetails)
+        val connection = TerminalConnection(onOutput, onExit, onError, onClosed, onReady, TerminalGeometry(cols, rows), onCloseDetails, onOutputFrame)
         val socket = client.openWebSocket(
             path = "${basePath()}/channels/terminal.attach",
             onMessage = { text -> connection.handleMessage(text) },
@@ -141,6 +142,22 @@ class TerminalApi(
     }
 }
 
+/** Output frames keep the server's replay boundary intact for the VT renderer. */
+sealed interface TerminalOutputFrame {
+    val data: String
+    data class Live(override val data: String) : TerminalOutputFrame
+    data class Replay(override val data: String, val complete: Boolean) : TerminalOutputFrame
+}
+
+private fun parseTerminalOutputFrame(frame: JSONObject): TerminalOutputFrame? {
+    val data = frame.opt("data") as? String ?: return null
+    return when (frame.opt("replay")) {
+        true -> (frame.opt("replayComplete") as? Boolean)?.let { TerminalOutputFrame.Replay(data, it) }
+        false, null -> if (frame.has("replayComplete")) null else TerminalOutputFrame.Live(data)
+        else -> null
+    }
+}
+
 /** attach 済みチャネルの送信側。入力・resize・切断を提供する。 */
 class TerminalConnection internal constructor(
     private val onOutput: (String) -> Unit,
@@ -150,6 +167,7 @@ class TerminalConnection internal constructor(
     private val onReady: () -> Unit = {},
     initialGeometry: TerminalGeometry? = null,
     private val onCloseDetails: ((WebSocketClosure) -> Unit)? = null,
+    private val onOutputFrame: ((TerminalOutputFrame) -> Unit)? = null,
 ) {
     private var socket: WebSocket? = null
     private var ready = false
@@ -249,7 +267,9 @@ class TerminalConnection internal constructor(
                 "data" -> {
                     val frame = envelope.optJSONObject("data") ?: return
                     when (frame.optString("type")) {
-                        "output" -> onOutput(frame.optString("data"))
+                        "output" -> parseTerminalOutputFrame(frame)?.let { output ->
+                            if (onOutputFrame != null) onOutputFrame.invoke(output) else onOutput(output.data)
+                        }
                         "exit" -> onExit(
                             if (frame.has("exitCode") && !frame.isNull("exitCode")) {
                                 frame.optInt("exitCode")

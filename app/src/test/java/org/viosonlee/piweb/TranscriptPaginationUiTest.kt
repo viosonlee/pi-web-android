@@ -67,7 +67,10 @@ class TranscriptPaginationUiTest {
             ui.onNodeWithText("加载较早的消息").performClick()
             assertEquals("10", cursors.poll(3, TimeUnit.SECONDS))
             ui.waitUntil(5000) {
-                ui.onNodeWithText("会話-9").isDisplayed() && first.isDisplayed()
+                // Once pagination completes, the loading button is gone. The previous row can
+                // be clipped above the preserved anchor, so don't require it to be displayed.
+                ui.onAllNodesWithText("加载较早的消息", substring = true).fetchSemanticsNodes().isEmpty() &&
+                    first.isDisplayed()
             }
             first.assertIsDisplayed()
             assertEquals(beforeY, first.fetchSemanticsNode().boundsInRoot.top, 2f)

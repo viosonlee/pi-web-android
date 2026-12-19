@@ -1,5 +1,7 @@
 package org.viosonlee.piweb.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -38,11 +39,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -54,8 +52,11 @@ import org.viosonlee.piweb.api.TerminalConnection
 import org.viosonlee.piweb.api.TerminalInfo
 import org.viosonlee.piweb.api.TerminalGeometry
 import org.viosonlee.piweb.api.TerminalReconnectBackoff
+import org.viosonlee.piweb.api.TerminalOutputFrame
 
-private const val MAX_OUTPUT_CHARS = 200_000
+private const val MAX_PENDING_VT_OUTPUT = 512 * 1024
+private const val MAX_PENDING_VT_FRAMES = 4096
+private const val MAX_TERMINAL_COPY = 192 * 1024
 
 private data class RetryTerminal(val id: String, val generation: Int, val delayMillis: Long)
 
@@ -77,7 +78,6 @@ fun TerminalScreen(
     }
     val terminals = remember { mutableStateListOf<TerminalInfo>() }
     var selectedId by remember { mutableStateOf<String?>(null) }
-    var output by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
@@ -88,7 +88,10 @@ fun TerminalScreen(
     val backoff = remember(api) { TerminalReconnectBackoff() }
     var replacingOutput by remember(api) { mutableStateOf(false) }
     var geometry by remember(api) { mutableStateOf(TerminalGeometry.Unmeasured) }
-    val scrollState = rememberScrollState()
+    val context = LocalContext.current
+    val vt = remember(api) {
+        RemoteVtTerminal(TerminalGeometry.Unmeasured) { reply -> connection?.takeIf { it.isReady }?.sendInput(reply) }
+    }
 
     val attachEpoch = remember(api) { UiRequestEpoch() }
     val listEpoch = remember(api) { UiRequestEpoch() }
@@ -111,7 +114,7 @@ fun TerminalScreen(
         backoff.reset()
         replacingOutput = false
         draft = ""
-        output = ""
+        vt.reset()
         status = null
         error = null
         selectedId = id
@@ -168,8 +171,10 @@ fun TerminalScreen(
             var ended = false
             val replacing = replacingOutput
             val generation = attachKey
-            var bufferedOutput = ""
-            var readyForOutput = !replacing
+            val bufferedOutput = ArrayDeque<TerminalOutputFrame>()
+            var bufferedSize = 0
+            var bufferExceeded = false
+            var readyForOutput = false
             error = null
             status = if (replacing) "正在重新连接…" else "连接中…"
             connectionReady = false
@@ -214,11 +219,21 @@ fun TerminalScreen(
                         terminalId = terminalId,
                         cols = initialGeometry.cols,
                         rows = initialGeometry.rows,
-                        onOutput = { chunk ->
+                        onOutputFrame = { frame ->
                             scope.launch {
                                 if (isCurrent() && !ended) {
-                                    if (readyForOutput) output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
-                                    else bufferedOutput = (bufferedOutput + chunk).takeLast(MAX_OUTPUT_CHARS)
+                                    if (readyForOutput) vt.append(frame, connectionReady)
+                                    else if (!bufferExceeded) {
+                                        if (bufferedOutput.size < MAX_PENDING_VT_FRAMES &&
+                                            frame.data.length <= MAX_PENDING_VT_OUTPUT - bufferedSize) {
+                                            bufferedOutput.addLast(frame)
+                                            bufferedSize += frame.data.length
+                                        } else {
+                                            // A damaged prefix must not be rendered as a valid VT state.
+                                            bufferExceeded = true
+                                            bufferedOutput.clear()
+                                        }
+                                    }
                                 }
                             }
                         },
@@ -252,9 +267,17 @@ fun TerminalScreen(
                         onReady = {
                             scope.launch {
                                 if (isCurrent() && !ended) {
+                                    if (bufferExceeded) {
+                                        finish("终端连接未就绪")
+                                        error = "终端在连接确认前发来的输出过多，请手动重新连接"
+                                        return@launch
+                                    }
                                     if (!readyForOutput) {
-                                        output = bufferedOutput
-                                        bufferedOutput = ""
+                                        if (replacing) vt.reset()
+                                        // Frames received before ready may rebuild the screen but cannot send replies.
+                                        bufferedOutput.forEach { vt.append(it, connected = false) }
+                                        bufferedOutput.clear()
+                                        bufferedSize = 0
                                         readyForOutput = true
                                     }
                                     backoff.reset()
@@ -289,10 +312,6 @@ fun TerminalScreen(
                 if (connection === conn) connection = null
             }
         }
-    }
-
-    LaunchedEffect(output) {
-        scrollState.animateScrollTo(scrollState.maxValue)
     }
 
     fun createTerminal() {
@@ -388,33 +407,21 @@ fun TerminalScreen(
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
 
-        val density = LocalDensity.current
-        val cellMeasurer = rememberTextMeasurer()
-        val terminalPadding = 4.dp
-        val terminalTextStyle = remember {
-            TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
-        }
-        val columnPx = remember(cellMeasurer, density, terminalTextStyle) {
-            // 複数文字を測り、ピクセル丸めの影響を抑える。
-            cellMeasurer.measure("0000000000", terminalTextStyle, softWrap = false, maxLines = 1).size.width / 10f
-        }
-        val linePx = with(density) { 16.sp.toPx() }
-        val paddingPx = with(density) { terminalPadding.roundToPx() }
+        val renderer = rememberRemoteVtRenderer()
+        val paddingPx = with(LocalDensity.current) { 4.dp.roundToPx() }
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val measured = if (constraints.hasBoundedWidth && constraints.hasBoundedHeight)
-                TerminalGeometry.measure(constraints.maxWidth, constraints.maxHeight, paddingPx, columnPx, linePx)
+                TerminalGeometry.measure(constraints.maxWidth, constraints.maxHeight, paddingPx,
+                    renderer.fontWidth, renderer.fontLineSpacing.toFloat())
             else null
             LaunchedEffect(measured) {
-                if (measured != null) {
+                if (measured != null && measured.cols >= 2 && measured.rows >= 2) {
                     geometry = measured
+                    vt.resize(measured)
                     connection?.sendResize(measured.cols, measured.rows)
                 }
             }
-            Text(
-                text = if (output.isBlank()) androidx.compose.ui.text.AnnotatedString("（暂无输出）") else ansiAnnotated(output),
-                style = terminalTextStyle,
-                modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(terminalPadding),
-            )
+            RemoteVtViewport(vt, renderer, Modifier.fillMaxSize())
         }
 
         HorizontalDivider()
@@ -437,8 +444,14 @@ fun TerminalScreen(
                 "←" to "\u001B[D",
                 "→" to "\u001B[C",
             )
+            OutlinedButton(onClick = {
+                val text = vt.copyText()
+                if (text.length > MAX_TERMINAL_COPY) error = "终端输出过长，不能一次复制"
+                else if (text.isNotEmpty()) context.getSystemService(ClipboardManager::class.java)
+                    ?.setPrimaryClip(ClipData.newPlainText("终端输出", text))
+            }) { Text("复制终端", fontSize = 12.sp) }
             keys.forEach { (label, sequence) ->
-                OutlinedButton(onClick = { connection?.sendInput(sequence) }, enabled = connection?.isReady == true) {
+                OutlinedButton(onClick = { connection?.sendInput(vt.keySequence(sequence)) }, enabled = connection?.isReady == true) {
                     Text(label, fontSize = 12.sp)
                 }
             }
@@ -473,260 +486,4 @@ fun TerminalScreen(
             ) { Text("发送") }
         }
     }
-}
-
-private val SGR_COLORS = mapOf(
-    30 to 0xFF000000, 31 to 0xFFF87171, 32 to 0xFF4ADE80, 33 to 0xFFFBBF24,
-    34 to 0xFF60A5FA, 35 to 0xFFE879F9, 36 to 0xFF22D3EE, 37 to 0xFFE6EDF3,
-    90 to 0xFF9FB0C1, 91 to 0xFFFCA5A5, 92 to 0xFF86EFAC, 93 to 0xFFFDE68A,
-    94 to 0xFF93C5FD, 95 to 0xFFF0ABFC, 96 to 0xFF67E8F9, 97 to 0xFFFFFFFF,
-)
-
-/** xterm 256 色パレット。16-231 は 6x6x6、232-255 はグレースケール。 */
-private fun xterm256Color(index: Int): Long = when {
-    index in 0..7 -> SGR_COLORS.getValue(30 + index)
-    index in 8..15 -> SGR_COLORS.getValue(90 + index - 8)
-    index in 16..231 -> {
-        val levels = intArrayOf(0, 95, 135, 175, 215, 255)
-        val n = index - 16
-        val r = levels[n / 36]
-        val g = levels[(n / 6) % 6]
-        val b = levels[n % 6]
-        0xFF000000L or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
-    }
-    index in 232..255 -> {
-        val v = 8 + (index - 232) * 10
-        0xFF000000L or (v.toLong() shl 16) or (v.toLong() shl 8) or v.toLong()
-    }
-    else -> 0xFFE6EDF3
-}
-
-private data class AnsiStyle(
-    val foreground: Long? = null,
-    val background: Long? = null,
-    val bold: Boolean = false,
-    val dim: Boolean = false,
-    val italic: Boolean = false,
-    val underline: Boolean = false,
-)
-
-/**
- * ANSI SGR を AnnotatedString へ変換する。
- * CSI 以外（OSC / DCS 等の文字列シーケンス、文字セット指定）は内容ごと剥がす。
- * 拡張色 38;2;r;g;b / 38;5;n（背景 48 も同様）はグループ単位で処理し、
- * 後続パラメータを独立した SGR と誤解しない。
- * \r は改行ではなく行頭へ戻って上書きする。
- */
-private fun ansiAnnotated(raw: String): androidx.compose.ui.text.AnnotatedString {
-    val lines = mutableListOf<MutableList<Pair<Char, AnsiStyle>>>()
-    var line = mutableListOf<Pair<Char, AnsiStyle>>()
-    lines += line
-    var column = 0
-    var style = AnsiStyle()
-
-    fun putChar(c: Char) {
-        while (line.size < column) line += ' ' to AnsiStyle()
-        if (column < line.size) line[column] = c to style else line += c to style
-        column++
-    }
-
-    fun applySgr(params: String) {
-        // コロン形式（38:5:n / 38:2:r:g:b / 38:2::r:g:b）もセミコロン形式へ寄せる。
-        val codes = mutableListOf<Int>()
-        for (token in params.split(';')) {
-            if (token.contains(':')) {
-                val parts = token.split(':')
-                val nums = parts.map { it.toIntOrNull() }
-                if ((nums.firstOrNull() == 38 || nums.firstOrNull() == 48) &&
-                    nums.getOrNull(1) == 2 && parts.size >= 6
-                ) {
-                    // 38:2:<colorspace>:r:g:b の colorspace を落とす。
-                    codes += listOfNotNull(nums[0], 2, nums[3], nums[4], nums[5])
-                } else {
-                    codes += nums.map { it ?: 0 }
-                }
-            } else {
-                codes += token.toIntOrNull() ?: 0
-            }
-        }
-        if (codes.isEmpty()) codes += 0
-        var i = 0
-        while (i < codes.size) {
-            val code = codes[i]
-            when {
-                code == 0 -> style = AnsiStyle()
-                code == 1 -> style = style.copy(bold = true)
-                code == 2 -> style = style.copy(dim = true)
-                code == 3 -> style = style.copy(italic = true)
-                code == 4 -> style = style.copy(underline = true)
-                code == 22 -> style = style.copy(bold = false, dim = false)
-                code == 23 -> style = style.copy(italic = false)
-                code == 24 -> style = style.copy(underline = false)
-                code in SGR_COLORS -> style = style.copy(foreground = SGR_COLORS[code])
-                code == 39 -> style = style.copy(foreground = null)
-                code in 40..47 || code in 100..107 ->
-                    style = style.copy(background = SGR_COLORS[code - 10])
-                code == 49 -> style = style.copy(background = null)
-                code == 38 || code == 48 -> {
-                    // 拡張色は後続パラメータごと消費する。壊れた形式でも串色させない。
-                    val mode = codes.getOrNull(i + 1)
-                    val color: Long?
-                    when (mode) {
-                        5 -> {
-                            color = codes.getOrNull(i + 2)?.let { xterm256Color(it) }
-                            i += 2
-                        }
-                        2 -> {
-                            val r = codes.getOrNull(i + 2)
-                            val g = codes.getOrNull(i + 3)
-                            val b = codes.getOrNull(i + 4)
-                            color = if (r != null && g != null && b != null) {
-                                0xFF000000L or
-                                    (r.coerceIn(0, 255).toLong() shl 16) or
-                                    (g.coerceIn(0, 255).toLong() shl 8) or
-                                    b.coerceIn(0, 255).toLong()
-                            } else {
-                                null
-                            }
-                            i += 4
-                        }
-                        else -> color = null
-                    }
-                    if (color != null) {
-                        style = if (code == 38) {
-                            style.copy(foreground = color)
-                        } else {
-                            style.copy(background = color)
-                        }
-                    }
-                }
-                else -> Unit
-            }
-            i++
-        }
-    }
-
-    var i = 0
-    while (i < raw.length) {
-        val c = raw[i]
-        when {
-            c == '\u001B' && i + 1 < raw.length -> {
-                when (raw[i + 1]) {
-                    '[' -> {
-                        // CSI: パラメータ 0x30-0x3F、中間 0x20-0x2F、終端 0x40-0x7E。
-                        var j = i + 2
-                        while (j < raw.length && raw[j] in '0'..'?') j++
-                        val params = raw.substring(i + 2, j)
-                        while (j < raw.length && raw[j] in ' '..'/') j++
-                        if (j >= raw.length) {
-                            i = raw.length
-                        } else {
-                            if (raw[j] == 'm') applySgr(params)
-                            i = j + 1
-                        }
-                    }
-                    ']', 'P', 'X', '^', '_' -> {
-                        // OSC / DCS / SOS / PM / APC: BEL か ST (ESC \\) まで内容ごと捨てる。
-                        var j = i + 2
-                        var terminated = false
-                        while (j < raw.length) {
-                            if (raw[j] == '\u0007') {
-                                j++
-                                terminated = true
-                                break
-                            }
-                            if (raw[j] == '\u001B' && j + 1 < raw.length && raw[j + 1] == '\\') {
-                                j += 2
-                                terminated = true
-                                break
-                            }
-                            j++
-                        }
-                        i = if (terminated) j else raw.length
-                    }
-                    else -> {
-                        // 文字セット指定など: 中間バイト列 + 終端 1 文字を捨てる。
-                        var j = i + 1
-                        while (j < raw.length && raw[j] in ' '..'/') j++
-                        i = minOf(j + 1, raw.length)
-                    }
-                }
-            }
-            c == '\r' -> {
-                // CRLF は改行として扱い、単独の \r は行頭へ戻って上書きする。
-                if (i + 1 < raw.length && raw[i + 1] == '\n') {
-                    line = mutableListOf()
-                    lines += line
-                    column = 0
-                    i += 2
-                } else {
-                    column = 0
-                    i++
-                }
-            }
-            c == '\n' -> {
-                line = mutableListOf()
-                lines += line
-                column = 0
-                i++
-            }
-            c == '\b' -> {
-                if (column > 0) column--
-                i++
-            }
-            c == '\t' -> {
-                val spaces = 8 - (column % 8)
-                repeat(spaces) { putChar(' ') }
-                i++
-            }
-            c < ' ' || c == '\u007F' -> i++
-            else -> {
-                putChar(c)
-                i++
-            }
-        }
-    }
-
-    val builder = androidx.compose.ui.text.AnnotatedString.Builder()
-    lines.forEachIndexed { lineIndex, chars ->
-        if (lineIndex > 0) builder.append("\n")
-        var runStart = 0
-        while (runStart < chars.size) {
-            var runEnd = runStart + 1
-            while (runEnd < chars.size && chars[runEnd].second == chars[runStart].second) {
-                runEnd++
-            }
-            val runStyle = chars[runStart].second
-            builder.pushStyle(
-                androidx.compose.ui.text.SpanStyle(
-                    color = runStyle.foreground
-                        ?.let { androidx.compose.ui.graphics.Color(it) }
-                        ?.copy(alpha = if (runStyle.dim) 0.6f else 1f)
-                        ?: androidx.compose.ui.graphics.Color.Unspecified,
-                    background = runStyle.background
-                        ?.let { androidx.compose.ui.graphics.Color(it) }
-                        ?: androidx.compose.ui.graphics.Color.Unspecified,
-                    fontWeight = if (runStyle.bold) {
-                        androidx.compose.ui.text.font.FontWeight.Bold
-                    } else {
-                        null
-                    },
-                    fontStyle = if (runStyle.italic) {
-                        androidx.compose.ui.text.font.FontStyle.Italic
-                    } else {
-                        null
-                    },
-                    textDecoration = if (runStyle.underline) {
-                        androidx.compose.ui.text.style.TextDecoration.Underline
-                    } else {
-                        null
-                    },
-                ),
-            )
-            builder.append(chars.subList(runStart, runEnd).map { it.first }.joinToString(""))
-            builder.pop()
-            runStart = runEnd
-        }
-    }
-    return builder.toAnnotatedString()
 }

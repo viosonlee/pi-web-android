@@ -1,6 +1,7 @@
 # Native terminal engine: parity investigation
 
-The Android terminal still displays a styled output transcript. It is not yet a VT screen emulator.
+The Android terminal uses a native VT engine and draws the active buffer on an Android Canvas.
+This is not full terminal parity: selection handles, keyboard/IME parity, and broader device checks remain.
 The pinned Web client uses [xterm.js 6.0.0 and Fit 0.11.0](https://github.com/jmfederico/pi-web/blob/v1.202612.4/package-lock.json).
 
 ## What was verified
@@ -16,12 +17,11 @@ The same three fixtures were run against the official xterm headless 6.0.0 packa
 | DEC 1049 alternate screen does not share normal scrollback; normal content and cursor restored on exit | Pass | Pass |
 | UTF-8 fed one byte at a time; CJK double-width cells | Pass | Pass |
 
-This validates an engine candidate, not Android rendering or full equivalence. The existing Android test branch does not vendor these sources.
-The [Termux maintainer's licensing note](https://github.com/termux/termux-app/discussions/4642) distinguishes the Apache-2.0 terminal libraries from the GPLv3-only app. Before vendoring, check the exact files and attribution at the pin; do not inherit the app, shared code, native subprocess session, or a third-party prebuilt artifact.
+The JVM prototype validated the engine candidate. The Android test branch now vendors only selected Java VT/buffer files and the native Canvas renderer from that pin. It does not include Termux libraries outside those modules, JNI, the Termux app, or any local shell.
+The [Termux maintainer's licensing note](https://github.com/termux/termux-app/discussions/4642) distinguishes the Apache-2.0 terminal libraries from the GPLv3-only app. The APK contains the Apache license and source attribution in its assets. TerminalEmulator has one documented callback adaptation for a remote-only client.
 
 ## Remaining work
 
-- Feed the isolated emulator from the existing authenticated remote channel, without a local PTY. Preserve replay flags; reset before replay and never write renderer-generated responses back during replay.
-- Render rows, cursor, colors and scrollback as Android UI. Validate width, combining symbols, accessibility, selection, wrapping and copy against upstream fixtures.
-- Keep clipboard and external navigation explicit user actions. Do not honor remote OSC clipboard read/write requests automatically.
+- Continue matching the full keyboard map and input modes. Test wide/combining symbols, accessibility, selection handles, wrapping, and copy against upstream fixtures.
+- Keep clipboard and navigation explicit. Android already ignores remote OSC clipboard requests and suppresses renderer replies during replay; retain these boundaries.
 - Exercise real Android IME, rotation, font scale, and long sessions on a disposable emulator before assigning any phone-only acceptance checks. See [terminal parity gates](../TESTING.md#terminal-parity-gates).
