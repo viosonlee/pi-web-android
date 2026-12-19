@@ -422,7 +422,9 @@ fun DialogCard(
     var input by remember(dialog.dialogId) { mutableStateOf("") }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(14.dp)
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(dialog.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
