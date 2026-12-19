@@ -20,6 +20,22 @@ import org.junit.Test
 
 class WorkspaceBinaryUploadTest {
     @Test
+    fun workspaceCatalogKeepsScopedDirectoryIncludingExplicitRoot() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""
+                {"workspaces":[
+                    {"id":"root","effectiveConfig":{"uploads":{"defaultFolder":""}}},
+                    {"id":"configured","effectiveConfig":{"uploads":{"defaultFolder":"a/b"}}},
+                    {"id":"missing","effectiveConfig":{"uploads":{"defaultFolder":false}}}
+                ]}
+            """.trimIndent()))
+            val suggestions = gateway(server).forMachine("remote 1").workspaces("p")
+            assertEquals(listOf("", "a/b", null), suggestions.map { it.uploadsFolder })
+            assertEquals("/api/machines/remote%201/projects/p/workspaces", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        }
+    }
+
+    @Test
     fun opaqueBytesGoToRemoteWorkspaceWithoutOverwriteOrCreatingDirectories() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"path":"folder/file +.json","created":true}"""))
@@ -28,7 +44,7 @@ class WorkspaceBinaryUploadTest {
             val sent = mutableListOf<WorkspaceUploadProgress>()
 
             val saved = client.uploadWorkspaceFile(
-                "p/1", "w 2", "folder", "file +.json", input.size.toLong(),
+                "p/1", "w 2", "folder", "file +.json", input.size.toLong(), false,
                 { ByteArrayInputStream(input) }, { sent += it },
             )
 
@@ -54,11 +70,52 @@ class WorkspaceBinaryUploadTest {
             server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"File already exists: old.bin"}"""))
             val client = gateway(server)
             val result = runCatching {
-                client.uploadWorkspaceFile("p", "w", "", "old.bin", null, { ByteArrayInputStream(byteArrayOf(1)) }, {})
+                client.uploadWorkspaceFile("p", "w", "", "old.bin", null, false, { ByteArrayInputStream(byteArrayOf(1)) }, {})
             }
             assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("未覆盖"))
             assertEquals(1, server.requestCount)
             assertEquals("false", server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.queryParameter("overwrite"))
+        }
+    }
+
+    @Test
+    fun genericErrorsWithCollisionTextDoNotClaimFileWasNotSaved() = runBlocking {
+        MockWebServer().use { server ->
+            for (detail in listOf("EIO after write: File already exists: old.bin", "File already exists: different.bin")) {
+                server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"$detail"}"""))
+                val error = runCatching {
+                    gateway(server).uploadWorkspaceFile(
+                        "p", "w", "", "old.bin", null, true, { ByteArrayInputStream(byteArrayOf(1)) }, {},
+                    )
+                }.exceptionOrNull()
+                assertTrue(error is WorkspaceUploadUnconfirmed)
+            }
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun optionalGatewayUploadPreferenceFallsBackWithoutFollowingRedirects() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/elsewhere"))
+            val client = gateway(server).forMachine("far")
+            assertEquals(BUILTIN_UPLOAD_FOLDER, client.gatewayUploadFolder())
+            assertEquals(1, server.requestCount)
+            assertEquals("/api/config", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        }
+    }
+
+    @Test
+    fun optionalGatewayUploadPreferenceHasBoundedResponseAndWait() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(
+                """{"effectiveConfig":{"uploads":{"defaultFolder":"custom"}},"ignored":"${"a".repeat(256 * 1024)}"}""",
+            ))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val client = gateway(server)
+            assertEquals(BUILTIN_UPLOAD_FOLDER, client.gatewayUploadFolder())
+            assertEquals(BUILTIN_UPLOAD_FOLDER, kotlinx.coroutines.withTimeout(6_000) { client.gatewayUploadFolder() })
+            assertEquals(2, server.requestCount)
         }
     }
 
@@ -76,7 +133,7 @@ class WorkspaceBinaryUploadTest {
                 override fun close() { closed.countDown() }
             }
             val job = launch {
-                gateway(server).uploadWorkspaceFile("p", "w", "", "pending.bin", null, { source }, {})
+                gateway(server).uploadWorkspaceFile("p", "w", "", "pending.bin", null, false, { source }, {})
             }
             try {
                 assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
@@ -92,6 +149,10 @@ class WorkspaceBinaryUploadTest {
     @Test
     fun fileNamesCannotEscapeTheChosenDirectory() {
         assertEquals("reports/file.bin", uploadDestination("reports", "file.bin"))
+        assertEquals("file.bin", uploadDestination("", "file.bin"))
+        for (bad in listOf("./reports", "/reports", "~/reports", "C:/reports", "c:reports", "a//b", "a/b/", "a\\b", "a\u0000b")) {
+            assertThrows(IllegalArgumentException::class.java) { uploadDestination(bad, "file.bin") }
+        }
         assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports", "../file.bin") }
         assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports", "a\\b") }
         assertThrows(IllegalArgumentException::class.java) { uploadDestination("reports/../other", "file.bin") }

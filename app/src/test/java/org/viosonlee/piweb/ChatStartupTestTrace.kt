@@ -17,13 +17,22 @@ internal class ChatStartupTestTrace {
         mark("${request.method} ${request.requestUrl?.pathSegments?.lastOrNull().orEmpty()}")
     }
 
-    fun await(semantics: () -> String, block: () -> Unit) {
+    fun await(semantics: () -> String, block: () -> Unit) =
+        diagnose("Chat startup", "Initial Compose nodes", semantics, block)
+
+    fun diagnose(phase: String, detailsLabel: String, details: () -> String, block: () -> Unit) {
         try {
             block()
         } catch (e: ComposeTimeoutException) {
-            val tree = runCatching(semantics).getOrDefault("<semantics unavailable>")
-            throw AssertionError("Chat startup trace: ${events.joinToString(" | ")}\n" +
-                "Initial Compose nodes:\n${tree.take(6_000)}", e)
+            throw failure(phase, detailsLabel, details, e)
+        } catch (e: AssertionError) {
+            throw failure(phase, detailsLabel, details, e)
         }
+    }
+
+    private fun failure(phase: String, label: String, details: () -> String, cause: Throwable): AssertionError {
+        val snapshot = runCatching(details).getOrDefault("<semantics unavailable>")
+        return AssertionError("$phase trace: ${events.joinToString(" | ")}\n" +
+            "$label:\n${snapshot.take(6_000)}", cause)
     }
 }

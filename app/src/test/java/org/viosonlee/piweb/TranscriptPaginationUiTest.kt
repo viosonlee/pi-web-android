@@ -2,6 +2,8 @@ package org.viosonlee.piweb
 
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import okhttp3.Response
@@ -36,6 +38,27 @@ class TranscriptPaginationUiTest {
         return JSONObject().put("messages", messages).put("start", from).put("total", 30)
     }
 
+    /** Capture virtualized lazy-list position separately from node composition. Failure only. */
+    private fun paginationViewport(beforeY: Float, lastCondition: String): String = buildString {
+        appendLine("expected first top=$beforeY px; last polling condition: $lastCondition")
+        val position = runCatching {
+            ui.onNode(hasScrollToIndexAction()).fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.let {
+                    "${it.value()} / ${it.maxValue()}"
+                }
+        }.getOrNull()
+        appendLine("lazy-list scroll-axis value / max: $position")
+        val rows = runCatching {
+            ui.onAllNodesWithText("会話-", substring = true).fetchSemanticsNodes().map { row ->
+                val text = row.config.getOrNull(SemanticsProperties.Text)?.joinToString()
+                "$text: top=${row.boundsInRoot.top}, bottom=${row.boundsInRoot.bottom}"
+            }
+        }.getOrDefault(emptyList())
+        appendLine("composed fixture rows: ${rows.joinToString()}")
+        append(runCatching { ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }
+            .getOrDefault("<Compose tree unavailable>"))
+    }
+
     @Test fun opensOlderHistoryWithoutMovingTheVisibleMessageThenLeavesItInPlaceOnLiveAppend() {
         MockWebServer().use { server ->
             val cursors = LinkedBlockingQueue<String>()
@@ -57,8 +80,10 @@ class TranscriptPaginationUiTest {
                             MockResponse().setBody(JSONObject().put("page", page(10, 30)).put("seq", 90).toString())
                         }
                         "messages" -> {
+                            val olderPage = MockResponse().setBody(page(0, 10).toString())
+                            startup.mark("fixture prepared older page (10 rows)")
                             cursors.add(request.requestUrl!!.queryParameter("before")!!)
-                            MockResponse().setBody(page(0, 10).toString())
+                            olderPage
                         }
                         "notifications" -> MockResponse().setBody("""{"daemonInstanceId":"d","summary":{"sessionId":"s","cwd":"/work","inboxRevision":0},"dismissThrough":{"order":0,"overflowWatermark":0},"notifications":[]}""")
                         "commands" -> MockResponse().setBody("[]")
@@ -76,16 +101,31 @@ class TranscriptPaginationUiTest {
             val first = ui.onNodeWithText("会話-10")
             first.assertIsDisplayed()
             val beforeY = first.fetchSemanticsNode().boundsInRoot.top
-            ui.onNodeWithText("加载较早的消息").performClick()
-            assertEquals("10", cursors.poll(3, TimeUnit.SECONDS))
-            ui.waitUntil(5000) {
-                // Once pagination completes, the loading button is gone. The previous row can
-                // be clipped above the preserved anchor, so don't require it to be displayed.
-                ui.onAllNodesWithText("加载较早的消息", substring = true).fetchSemanticsNodes().isEmpty() &&
-                    first.isDisplayed()
+            var lastCondition = "not sampled"
+            startup.diagnose("Chat older page", "Older-page viewport", {
+                paginationViewport(beforeY, lastCondition)
+            }) {
+                startup.mark("clicking older page")
+                ui.onNodeWithText("加载较早的消息").performClick()
+                assertEquals("10", cursors.poll(3, TimeUnit.SECONDS))
+                startup.mark("verified older-page cursor")
+                ui.waitUntil(5000) {
+                    // Once pagination completes, the loading button is gone. The previous row can
+                    // be clipped above the preserved anchor, so don't require it to be displayed.
+                    val buttonPresent = ui.onAllNodesWithText("加载较早的消息", substring = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+                    // Keep the original short circuit while recording changes, not every poll.
+                    val displayed = if (buttonPresent) null else first.isDisplayed()
+                    val sample = "buttonComposed=$buttonPresent firstDisplayed=$displayed"
+                    if (sample != lastCondition) {
+                        lastCondition = sample
+                        startup.mark(sample)
+                    }
+                    !buttonPresent && displayed == true
+                }
+                first.assertIsDisplayed()
+                assertEquals(beforeY, first.fetchSemanticsNode().boundsInRoot.top, 2f)
             }
-            first.assertIsDisplayed()
-            assertEquals(beforeY, first.fetchSemanticsNode().boundsInRoot.top, 2f)
             val ws = checkNotNull(sockets.poll(2, TimeUnit.SECONDS))
             ws.send("""{"type":"message.append","seq":91,"message":{"role":"user","content":"刚收到的新消息"}}""")
             ws.send("""{"type":"session.name","seq":92,"name":"实时会话"}""")

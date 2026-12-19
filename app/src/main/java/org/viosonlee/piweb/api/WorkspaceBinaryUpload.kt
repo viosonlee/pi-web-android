@@ -3,16 +3,22 @@ package org.viosonlee.piweb.api
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
+import okhttp3.Response
 import okio.BufferedSink
+import org.json.JSONObject
 
-internal class WorkspaceUploadUnconfirmed(cause: Throwable? = null) : IOException("未确认保存，请刷新原目录核对", cause)
+internal class WorkspaceUploadUnconfirmed(cause: Throwable? = null) : IOException("未确认保存，请查看目标目录核对", cause)
 
 internal data class WorkspaceUploadProgress(val sentBytes: Long, val totalBytes: Long?) {
     val fraction: Float?
@@ -24,18 +30,62 @@ internal fun uploadDestination(directory: String, fileName: String): String {
     val name = fileName.trim()
     require(name.isNotEmpty() && name != "." && name != "..") { "请输入有效的文件名" }
     require(name.none { it == '/' || it == '\\' || it.isISOControl() }) { "文件名不能包含路径或控制字符" }
-    require(directory.isEmpty() || directory.split('/').all { part ->
-        part.isNotEmpty() && part != "." && part != ".." && part.none { it == '\\' || it.isISOControl() }
-    }) { "上传目录无效" }
+    validateUploadDirectory(directory)
     val path = if (directory.isEmpty()) name else "$directory/$name"
     val first = path.substringBefore('/')
     require(first != "~" && !Regex("^[A-Za-z]:").containsMatchIn(first) && path.length <= 4096) { "上传目标必须在当前工作区内" }
     return path
 }
 
-internal fun binaryUploadRoute(machineId: String, projectId: String, workspaceId: String, path: String): String =
+internal const val BUILTIN_UPLOAD_FOLDER = ".pi-web/uploads"
+
+internal fun uploadFolderPreference(effectiveConfig: JSONObject?): String? =
+    effectiveConfig?.optJSONObject("uploads")?.opt("defaultFolder") as? String
+
+private const val MAX_UPLOAD_CONFIG_BYTES = 256L * 1024
+
+/** Optional gateway-wide suggestion; do not wait for the settings screen's longer timeout. */
+internal suspend fun PiWebClient.gatewayUploadFolder(): String = suspendCancellableCoroutine { continuation ->
+    val call = newScopedReadCall("api/config", "GET").also {
+        it.timeout().timeout(3, TimeUnit.SECONDS)
+    }
+    continuation.invokeOnCancellation { call.cancel() }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            continuation.resumeWith(Result.success(BUILTIN_UPLOAD_FOLDER))
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+            val suggestion = runCatching {
+                response.use {
+                    if (!it.isSuccessful) return@use null
+                    val bytes = it.peekBody(MAX_UPLOAD_CONFIG_BYTES + 1).bytes()
+                    if (bytes.size > MAX_UPLOAD_CONFIG_BYTES) return@use null
+                    uploadFolderPreference(JSONObject(bytes.decodeToString()).optJSONObject("effectiveConfig"))
+                }
+            }.getOrNull()
+            continuation.resumeWith(Result.success(suggestion ?: BUILTIN_UPLOAD_FOLDER))
+        }
+    })
+}
+
+/** Empty is the workspace root. Preserve actual text; never normalize invalid paths. */
+internal fun validateUploadDirectory(directory: String) {
+    require(directory.length <= 4096 && (directory.isEmpty() || (
+        directory.split('/').all { part ->
+            part.isNotEmpty() && part != "." && part != ".." &&
+                !part.any { it == '\\' || it.isISOControl() }
+        } && directory.substringBefore('/').let { first ->
+            first != "~" && !Regex("^[A-Za-z]:").containsMatchIn(first)
+        }
+    ))) { "上传目录必须是工作区内的相对路径（留空为根目录）" }
+}
+
+internal fun binaryUploadRoute(
+    machineId: String, projectId: String, workspaceId: String, path: String, createDirs: Boolean,
+): String =
     "${machineWorkspacePath(machineId, projectId, workspaceId)}/file?path=" +
-        URLEncoder.encode(path, "UTF-8").replace("+", "%20") + "&createDirs=false&overwrite=false"
+        URLEncoder.encode(path, "UTF-8").replace("+", "%20") + "&createDirs=$createDirs&overwrite=false"
 
 /** 選択ファイルだけをストリームし、メモリーには一チャンクだけ置く。 */
 internal class WorkspaceUploadBody(

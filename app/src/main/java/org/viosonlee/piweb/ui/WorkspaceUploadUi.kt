@@ -7,12 +7,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -28,6 +32,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
@@ -64,7 +70,7 @@ private fun describePick(resolver: ContentResolver, uri: Uri): PickedUpload {
     return PickedUpload(uri, metadata?.first.orEmpty(), metadata?.second)
 }
 
-internal data class WorkspaceUploadControl(val enabled: Boolean, val notice: String?, val choose: (String) -> Unit)
+internal data class WorkspaceUploadControl(val enabled: Boolean, val notice: String?, val choose: () -> Unit)
 
 /** Upload streams use only the transient read permission granted by the system picker. */
 @Composable
@@ -72,12 +78,14 @@ internal fun workspaceUploadControl(
     client: PiWebClient,
     projectId: String,
     workspaceId: String,
+    uploadsFolder: String?,
     onRefresh: (String) -> Unit,
 ): WorkspaceUploadControl {
     val scope = rememberCoroutineScope()
     val resolver = LocalContext.current.contentResolver
     val refresh by rememberUpdatedState(onRefresh)
-    var pickerDirectory by remember { mutableStateOf<String?>(null) }
+    var pickerPending by remember { mutableStateOf(false) }
+    var pickerPreference by remember { mutableStateOf<String?>(null) }
     var readingMetadata by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<UploadReview?>(null) }
     var active by remember { mutableStateOf<WorkspaceUploadBatch?>(null) }
@@ -86,17 +94,20 @@ internal fun workspaceUploadControl(
     var transferJob by remember { mutableStateOf<Job?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val directory = pickerDirectory
-        pickerDirectory = null
+        val pending = pickerPending
+        val preference = pickerPreference
+        pickerPending = false
+        pickerPreference = null
         val files = workspaceUploadSelection(uris)
-        if (directory != null && uris.isNotEmpty()) {
+        if (pending && uris.isNotEmpty()) {
             if (files.isEmpty()) notice = "请选择设备文件"
             else {
                 readingMetadata = true
                 scope.launch {
                     try {
+                        val suggestedDirectory = preference ?: client.gatewayUploadFolder()
                         review = withContext(Dispatchers.IO) {
-                            UploadReview(directory, files.map { uri ->
+                            UploadReview(suggestedDirectory, files.map { uri ->
                                 currentCoroutineContext().ensureActive()
                                 describePick(resolver, uri)
                             })
@@ -115,14 +126,36 @@ internal fun workspaceUploadControl(
 
     review?.let { selected ->
         var names by remember(selected) { mutableStateOf(selected.files.map(PickedUpload::suggestedName)) }
-        val destinationError = runCatching { uploadBatchDestinations(selected.directory, names) }.exceptionOrNull()
+        var directory by remember(selected) { mutableStateOf(selected.directory) }
+        var createDirs by remember(selected) { mutableStateOf(true) }
+        val destinationError = runCatching { uploadBatchDestinations(directory, names) }.exceptionOrNull()
         AlertDialog(
             onDismissRequest = { review = null },
             title = { Text("确认上传 ${selected.files.size} 个文件") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("目标目录：/${selected.directory}（不覆盖同名文件）")
-                    LazyColumn(Modifier.height(216.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 288.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            OutlinedTextField(
+                                value = directory,
+                                onValueChange = { directory = it },
+                                label = { Text("目标目录") },
+                                supportingText = { Text("工作区相对路径，留空为根目录；不覆盖同名文件") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().toggleable(
+                                    value = createDirs, role = Role.Checkbox, onValueChange = { createDirs = it },
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = createDirs, onCheckedChange = null)
+                                Text("创建缺少的目录")
+                            }
+                        }
                         itemsIndexed(selected.files) { i, file ->
                             OutlinedTextField(
                                 value = names[i],
@@ -140,12 +173,13 @@ internal fun workspaceUploadControl(
             confirmButton = {
                 Button(enabled = destinationError == null, onClick = {
                     if (active == null) {
-                        val batch = WorkspaceUploadBatch(client, projectId, workspaceId, selected.directory,
+                        val confirmedDirectory = directory
+                        val batch = WorkspaceUploadBatch(client, projectId, workspaceId, confirmedDirectory,
                             selected.files.mapIndexed { i, file ->
                                 WorkspaceUploadSource(names[i].trim(), file.size) {
                                     resolver.openInputStream(file.uri) ?: throw java.io.IOException("无法打开所选文件")
                                 }
-                            })
+                            }, createDirs = createDirs)
                         review = null
                         notice = null
                         active = batch
@@ -157,7 +191,7 @@ internal fun workspaceUploadControl(
                             } finally {
                                 running = false
                                 transferJob = null
-                                if (scope.isActive) refresh(selected.directory)
+                                if (scope.isActive) refresh(confirmedDirectory)
                             }
                         }
                         transferJob = job.takeIf { it.isActive }
@@ -217,15 +251,18 @@ internal fun workspaceUploadControl(
         )
     }
 
-    val canChoose = pickerDirectory == null && !readingMetadata && review == null && active == null
-    return WorkspaceUploadControl(canChoose, notice) { directory ->
+    val canChoose = !pickerPending && !readingMetadata && review == null && active == null
+    val pickerNotice = if (readingMetadata) "正在读取上传设置和所选文件…" else notice
+    return WorkspaceUploadControl(canChoose, pickerNotice) {
         if (canChoose) {
             notice = null
-            pickerDirectory = directory
+            pickerPreference = uploadsFolder
+            pickerPending = true
             try {
                 launcher.launch(arrayOf("*/*"))
             } catch (_: Exception) {
-                pickerDirectory = null
+                pickerPending = false
+                pickerPreference = null
                 notice = "无法打开系统文件选择器"
             }
         }

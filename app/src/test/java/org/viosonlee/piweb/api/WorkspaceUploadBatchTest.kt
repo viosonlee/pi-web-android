@@ -18,7 +18,7 @@ class WorkspaceUploadBatchTest {
     @Test fun mixedResultsKeepOrderScopeExactBytesAndNeverRetry() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(saved("folder/first.bin"))
-            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"File already exists: duplicate"}"""))
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"File already exists: folder/duplicate.bin"}"""))
             server.enqueue(saved("folder/third # + %.bin"))
             val batch = batch(server, "first.bin", "duplicate.bin", "third # + %.bin")
             batch.run()

@@ -60,7 +60,7 @@ class WorkspaceUploadUiTest {
                     }
                 }
             }
-            showFiles(server)
+            showFiles(server, uploadsFolder = "workspace/preferred")
             val shadow = shadowOf(ui.activity)
             val launched = openPicker()
             assertEquals(Intent.ACTION_OPEN_DOCUMENT, launched.action)
@@ -72,6 +72,8 @@ class WorkspaceUploadUiTest {
                 shadow.receiveResult(launched, Activity.RESULT_OK, Intent().apply { clipData = selection })
             }
             await("确认上传 2 个文件")
+            ui.onNodeWithText("workspace/preferred", substring = false).assertExists()
+            ui.onNode(hasText("目标目录") and hasSetTextAction()).performTextClearance()
             assertTrue(requests.none { it.method == "PUT" })
             ui.onNodeWithText("上传", substring = false).performClick()
             await("上传结果")
@@ -84,6 +86,9 @@ class WorkspaceUploadUiTest {
             assertEquals(listOf("one.bin", "two.bin"), writes.map { it.requestUrl?.queryParameter("path") })
             assertArrayEquals(byteArrayOf(0, 1, -1), writes[0].body.readByteArray())
             assertArrayEquals(byteArrayOf(0, 2, -1), writes[1].body.readByteArray())
+            assertTrue(writes.all { it.requestUrl?.queryParameter("createDirs") == "true" })
+            assertTrue(writes.all { it.requestUrl?.queryParameter("overwrite") == "false" })
+            assertFalse(requests.any { it.requestUrl?.encodedPath == "/api/config" })
             assertTrue(writes.all { it.requestUrl?.encodedPath?.startsWith("/api/machines/far/projects/p/workspaces/w/") == true })
             ui.runOnUiThread { ui.activity.setContent {} }
         }
@@ -107,9 +112,58 @@ class WorkspaceUploadUiTest {
             val next = openPicker()
             ui.runOnUiThread { shadow.receiveResult(next, Activity.RESULT_OK, Intent().setData(one)) }
             await("确认上传 1 个文件")
+            ui.onNodeWithText(".pi-web/uploads", substring = false).assertExists()
             ui.onNodeWithText("取消", substring = false).performClick()
             ui.onNodeWithText("确认上传 1 个文件").assertDoesNotExist()
             assertTrue(requests.none { it.method != "GET" })
+            ui.runOnUiThread { ui.activity.setContent {} }
+        }
+    }
+
+    @Test fun gatewayDefaultIsEditableAndCreateDirectoriesChoiceIsFrozenForBatch() {
+        val one = registerDocuments()
+        val two = one.buildUpon().appendPath("two").build()
+        MockWebServer().use { server ->
+            val requests = CopyOnWriteArrayList<RecordedRequest>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests += request
+                    val url = request.requestUrl
+                    return when {
+                        url?.encodedPath == "/api/config" -> MockResponse().setBody(
+                            """{"effectiveConfig":{"uploads":{"defaultFolder":"gateway/uploads"}}}""",
+                        )
+                        request.method == "PUT" -> MockResponse().setBody(
+                            """{"path":"${url?.queryParameter("path")}","created":true}""",
+                        )
+                        else -> MockResponse().setBody("""{"path":"","entries":[],"truncated":false}""")
+                    }
+                }
+            }
+            showFiles(server)
+            val launched = openPicker()
+            ui.runOnUiThread {
+                shadowOf(ui.activity).receiveResult(launched, Activity.RESULT_OK, Intent().apply {
+                    clipData = ClipData.newRawUri("fixtures", one).apply { addItem(ClipData.Item(two)) }
+                })
+            }
+            await("确认上传 2 个文件")
+            ui.onNodeWithText("gateway/uploads", substring = false).assertExists()
+            val target = ui.onNode(hasText("目标目录") and hasSetTextAction())
+            target.performTextReplacement("../invalid")
+            ui.onNodeWithText("上传", substring = false).assertIsNotEnabled()
+            assertTrue(requests.none { it.method == "PUT" })
+            target.performTextReplacement("chosen/sub")
+            ui.onNode(hasText("创建缺少的目录") and isToggleable()).assertIsOn().performClick()
+            ui.onNodeWithText("上传", substring = false).assertIsEnabled().performClick()
+            await("上传结果")
+            assertEquals(2, ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
+            val writes = requests.filter { it.method == "PUT" }
+            assertEquals(listOf("chosen/sub/one.bin", "chosen/sub/two.bin"), writes.map { it.requestUrl?.queryParameter("path") })
+            assertTrue(writes.all { it.requestUrl?.queryParameter("createDirs") == "false" })
+            assertTrue(writes.all { it.requestUrl?.queryParameter("overwrite") == "false" })
+            assertEquals(1, requests.count { it.requestUrl?.encodedPath == "/api/config" })
+            assertEquals(1, requests.count { it.method == "GET" && it.requestUrl?.encodedPath != "/api/config" })
             ui.runOnUiThread { ui.activity.setContent {} }
         }
     }
@@ -120,10 +174,10 @@ class WorkspaceUploadUiTest {
         return requireNotNull(shadowOf(ui.activity).nextStartedActivityForResult).intent
     }
 
-    private fun showFiles(server: MockWebServer) {
+    private fun showFiles(server: MockWebServer, uploadsFolder: String? = null) {
         val client = PiWebClient(ServerProfile("fixture", server.url("/").toString(), "fixture")).forMachine("far")
         ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface {
-            FilesScreen(client, Project("p", "测试", "/repo"), Workspace("w", "p", "/repo", "main", true)) {}
+            FilesScreen(client, Project("p", "测试", "/repo"), Workspace("w", "p", "/repo", "main", true, uploadsFolder = uploadsFolder)) {}
         } } } }
         await("根目录")
     }

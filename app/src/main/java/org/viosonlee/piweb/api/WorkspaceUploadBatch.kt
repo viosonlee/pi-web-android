@@ -31,6 +31,7 @@ internal class WorkspaceUploadBatch(
     private val workspaceId: String,
     private val directory: String,
     sources: List<WorkspaceUploadSource>,
+    private val createDirs: Boolean = false,
 ) {
     init { uploadBatchDestinations(directory, sources.map { it.name }) }
     private val selected = sources.toList()
@@ -53,7 +54,7 @@ internal class WorkspaceUploadBatch(
                 change(index) { it.copy(state = WorkspaceUploadState.SENDING) }
                 try {
                     client.uploadWorkspaceFile(
-                        projectId, workspaceId, directory, source.name, source.size, source.open,
+                        projectId, workspaceId, directory, source.name, source.size, createDirs, source.open,
                     ) { progress ->
                         change(index) { row ->
                             if (row.state == WorkspaceUploadState.SENDING) row.copy(progress = progress) else row

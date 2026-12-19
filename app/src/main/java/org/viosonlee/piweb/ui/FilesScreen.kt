@@ -207,7 +207,7 @@ fun FilesScreen(
     }
 
     val upload = key(client, project.id, workspace.id, workspace.path) {
-        workspaceUploadControl(client, project.id, workspace.id) { directory ->
+        workspaceUploadControl(client, project.id, workspace.id, workspace.uploadsFolder) { directory ->
             if (currentPath == directory) reloadKey++
         }
     }
@@ -220,7 +220,7 @@ fun FilesScreen(
                 DropdownMenuItem(
                     text = { Text("上传文件") },
                     enabled = upload.enabled,
-                    onClick = { close(); abandonOpen(); upload.choose(currentPath) },
+                    onClick = { close(); abandonOpen(); upload.choose() },
                 )
             }
         }

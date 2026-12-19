@@ -155,19 +155,20 @@ suspend fun PiWebClient.writeFile(
     )
 }
 
-/** 上流と同じ単一 PUT。ファイルの置換や削除済みフォルダーの再作成はしない。 */
+/** 上流と同じ単一 PUT。ファイルは置換しない。フォルダーの作成は確認済みバッチの指定に従う。 */
 internal suspend fun PiWebClient.uploadWorkspaceFile(
     projectId: String,
     workspaceId: String,
     directory: String,
     fileName: String,
     size: Long?,
+    createDirs: Boolean,
     open: () -> InputStream,
     onProgress: (WorkspaceUploadProgress) -> Unit,
 ): String {
     val path = uploadDestination(directory, fileName)
     val body = WorkspaceUploadBody(size, open, onProgress)
-    val call = newWorkspaceUploadCall(binaryUploadRoute(defaultMachineId, projectId, workspaceId, path), body)
+    val call = newWorkspaceUploadCall(binaryUploadRoute(defaultMachineId, projectId, workspaceId, path, createDirs), body)
     return suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation {
             call.cancel()
@@ -186,7 +187,7 @@ internal suspend fun PiWebClient.uploadWorkspaceFile(
                                 JSONObject(it.peekBody(4096).string()).optString("error")
                             }.getOrDefault("")
                             throw when {
-                                it.code in setOf(400, 409) && detail.contains("File already exists", ignoreCase = true) ->
+                                it.code in setOf(400, 409) && detail == "File already exists: $path" ->
                                     PiWebException("同名文件已存在，未覆盖。请更换文件名。")
                                 it.code == 413 -> PiWebException("文件超过服务器允许的上传大小")
                                 it.code == 401 || it.code == 403 -> PiWebException("没有上传权限，请确认服务器认证")
