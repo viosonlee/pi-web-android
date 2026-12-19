@@ -1,0 +1,137 @@
+package org.viosonlee.piweb.api
+
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okhttp3.Response
+import okio.BufferedSink
+import org.json.JSONObject
+import java.io.IOException
+import kotlin.coroutines.resume
+
+/** 現在の所有者が削除を許したスナップショット。確認値を画面やログに出さない。 */
+class WorkspaceRemovalOffer private constructor(
+    val machineId: String,
+    val projectId: String,
+    val workspaceId: String,
+    val path: String,
+    val label: String,
+    val providerId: String,
+    val actionLabel: String,
+    val confirmation: String,
+    internal val precondition: String,
+) {
+    internal companion object {
+        fun parse(row: JSONObject, machineId: String, projectId: String): WorkspaceRemovalOffer? {
+            if (row.opt("projectId") != projectId || row.opt("isMain") != false) return null
+            val workspaceId = row.nonBlankString("id") ?: return null
+            val path = row.nonBlankString("path") ?: return null
+            val provider = row.optJSONObject("provider") ?: return null
+            val providerId = provider.nonBlankString("pluginId") ?: return null
+            if (provider.optJSONObject("capabilities")?.opt("remove") != true) return null
+            val removal = row.optJSONObject("removal") ?: return null
+            val precondition = removal.nonBlankString("precondition")?.takeIf { it.length <= 256 } ?: return null
+            if (listOf(machineId, projectId, workspaceId).any { it.isBlank() || it == "." || it == ".." }) return null
+            val confirmation = removal.nonBlankString("confirmation") ?: return null
+            val actionLabel = removal.nonBlankString("actionLabel") ?: return null
+            return WorkspaceRemovalOffer(
+                machineId, projectId, workspaceId, path, row.nonBlankString("label") ?: workspaceId,
+                providerId, actionLabel, confirmation, precondition,
+            )
+        }
+    }
+}
+
+internal fun parseWorkspaceRemovalOffer(
+    row: JSONObject,
+    machineId: String,
+    projectId: String,
+): WorkspaceRemovalOffer? = WorkspaceRemovalOffer.parse(row, machineId, projectId)
+
+enum class WorkspaceRemovalStatus { QUEUED, RUNNING, SUCCEEDED, FAILED }
+
+data class WorkspaceRemovalRun(val id: String, val status: WorkspaceRemovalStatus)
+
+internal sealed interface WorkspaceRemovalResult {
+    data class Run(val run: WorkspaceRemovalRun) : WorkspaceRemovalResult
+    data class NeedsRefresh(val reason: String) : WorkspaceRemovalResult
+}
+
+private fun JSONObject.nonBlankString(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotBlank)
+
+internal fun parseWorkspaceRemovalRun(json: JSONObject, offer: WorkspaceRemovalOffer): WorkspaceRemovalRun? {
+    if (json.opt("projectId") != offer.projectId || json.opt("origin") != "core") return null
+    if (json.has("scope") && json.opt("scope") != "workspace") return null
+    val metadata = json.optJSONObject("metadata") ?: return null
+    if (metadata.opt("pi.operation") != "workspace.delete" ||
+        metadata.opt("target.workspaceId") != offer.workspaceId ||
+        metadata.opt("target.workspacePath") != offer.path
+    ) return null
+    // workspaceId は、削除される側ではなくコマンドを実行する安全な別のワークスペース。
+    if (json.nonBlankString("workspaceId") == null || json.nonBlankString("terminalId") == null) return null
+    val id = json.nonBlankString("id") ?: return null
+    val status = when (json.opt("status")) {
+        "queued" -> WorkspaceRemovalStatus.QUEUED
+        "running" -> WorkspaceRemovalStatus.RUNNING
+        "succeeded" -> WorkspaceRemovalStatus.SUCCEEDED
+        "failed" -> WorkspaceRemovalStatus.FAILED
+        else -> return null
+    }
+    return WorkspaceRemovalRun(id, status)
+}
+
+internal suspend fun PiWebClient.submitWorkspaceRemoval(offer: WorkspaceRemovalOffer): WorkspaceRemovalResult {
+    if (defaultMachineId != offer.machineId) return WorkspaceRemovalResult.NeedsRefresh(
+        "当前机器已切换。请刷新后重新确认要移除的工作区。",
+    )
+    val path = machineWorkspacePath(offer.machineId, offer.projectId, offer.workspaceId)
+    val bytes = JSONObject().put("precondition", offer.precondition).toString().toByteArray(Charsets.UTF_8)
+    if (bytes.size > 4096) return WorkspaceRemovalResult.NeedsRefresh(
+        "服务器给出的确认信息无效，请刷新工作区列表。",
+    )
+    // 破壊的なリクエストをネットワーク再接続で自動再送しない。
+    val body = object : RequestBody() {
+        override fun contentType() = "application/json; charset=utf-8".toMediaType()
+        override fun contentLength() = bytes.size.toLong()
+        override fun isOneShot() = true
+        override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
+    }
+    val call = newAuthenticatedCall(path, "DELETE", body)
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resume(WorkspaceRemovalResult.NeedsRefresh(
+                    "网络中断，无法确认移除任务是否已受理。请先刷新并查看服务端，不要重复提交。",
+                ))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = response.use {
+                    when {
+                        it.code == 409 || it.code == 404 -> WorkspaceRemovalResult.NeedsRefresh(
+                            "工作区或移除条件已变化。请刷新后核对路径，再重新确认。",
+                        )
+                        !it.isSuccessful -> WorkspaceRemovalResult.NeedsRefresh(
+                            "服务端未确认移除请求（HTTP ${it.code}）。请刷新并检查服务端状态。",
+                        )
+                        else -> {
+                            val run = runCatching {
+                                // 正常応答は小さい。確認情報以外は表示しない。
+                                val limited = it.peekBody(65_537).bytes()
+                                if (limited.size > 65_536) null else
+                                    parseWorkspaceRemovalRun(JSONObject(limited.toString(Charsets.UTF_8)), offer)
+                            }.getOrNull()
+                            if (run == null) WorkspaceRemovalResult.NeedsRefresh(
+                                "无法验证移除任务回执。请先刷新并查看服务端，不要重复提交。",
+                            ) else WorkspaceRemovalResult.Run(run)
+                        }
+                    }
+                }
+                if (continuation.isActive) continuation.resume(result)
+            }
+        })
+    }
+}

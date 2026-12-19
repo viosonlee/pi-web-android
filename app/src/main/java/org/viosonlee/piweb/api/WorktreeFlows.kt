@@ -1,0 +1,58 @@
+package org.viosonlee.piweb.api
+
+import org.json.JSONObject
+
+internal data class WorktreePrep(
+    val workspacePath: String,
+    val manualRefs: List<String>?,
+)
+internal data class WorktreeCreated(val path: String, val warning: String?)
+
+/** Workflows のプロジェクトスコープ。Git コマンドをクライアント側で組み立てない。 */
+internal class WorktreeFlows(private val client: PiWebClient, private val projectId: String) {
+    private var revision: String? = null
+
+    suspend fun prepare(): WorktreePrep {
+        val machine = client.defaultMachineId
+        val root = if (machine == LOCAL_MACHINE_ID) "" else "${machineApiPath(machine)}/"
+        val plugins = JSONObject(client.rawRequest("GET", "${root}pi-web-plugins/manifest.json"))
+            .getJSONArray("plugins")
+        revision = (0 until plugins.length()).mapNotNull(plugins::optJSONObject)
+            .singleOrNull { it.optString("id") == "workflows" && it.optInt("pairedRequestVersion") == 1 }
+            ?.optString("backendRevision")?.takeIf(String::isNotBlank)
+            ?: throw PiWebException("当前机器未启用带后端的 Workflows 插件")
+        val result = request("prepare", JSONObject.NULL)
+        val manual = result.optJSONObject("manual")?.optJSONArray("startingRefs")
+        return WorktreePrep(result.getString("workspacePath"), manual?.let { refs ->
+            List(refs.length(), refs::getString)
+        })
+    }
+
+    suspend fun create(destination: String, branch: String, base: String): WorktreeCreated {
+        val location = destination.trim()
+        val name = branch.trim()
+        val ref = base.trim()
+        require(isWorktreeDestination(location)) { "请输入服务器上的绝对路径，末尾须是目录名" }
+        require(name.isNotEmpty() && !name.startsWith("-") && name != "HEAD" &&
+            name.toByteArray().size <= 1024) { "请输入有效的新分支名" }
+        require(ref.isNotEmpty() && ref.toByteArray().size <= 1024) { "请输入有效的起始引用" }
+        val result = request("create-worktree", JSONObject()
+            .put("destination", location).put("branch", name).put("base", ref))
+        return WorktreeCreated(result.getString("path").also { require(it.isNotBlank()) },
+            (result.opt("warning") as? String)?.takeIf(String::isNotBlank))
+    }
+
+    private suspend fun request(operation: String, input: Any): JSONObject {
+        val machine = client.defaultMachineId
+        val prefix = if (machine == LOCAL_MACHINE_ID) "api" else machineApiPath(machine)
+        val scoped = machineProjectPath(machine, projectId).substringAfterLast('/')
+        val body = JSONObject().put("scope", "project").put("projectId", projectId)
+            .put("revision", checkNotNull(revision) { "请先加载项目的 Workflows 能力" })
+            .put("input", input)
+        return JSONObject(client.rawRequest("POST", "$prefix/paired-plugin-backends/workflows/projects/$scoped/$operation", jsonBody = body))
+    }
+}
+
+internal fun isWorktreeDestination(path: String): Boolean =
+    (path.startsWith("/") || Regex("^[A-Za-z]:[/\\\\]").containsMatchIn(path) || path.startsWith("\\\\")) &&
+        !path.endsWith("/") && !path.endsWith("\\") && '\u0000' !in path && path.toByteArray().size <= 4096

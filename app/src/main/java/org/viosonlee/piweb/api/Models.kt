@@ -15,6 +15,7 @@ data class Workspace(
     val path: String,
     val label: String,
     val isMain: Boolean,
+    val removal: WorkspaceRemovalOffer? = null,
 )
 
 data class SessionInfo(

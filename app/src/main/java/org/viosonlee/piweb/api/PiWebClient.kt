@@ -198,6 +198,7 @@ class PiWebClient private constructor(
                 path = o.optString("path"),
                 label = o.optString("label"),
                 isMain = o.optBoolean("isMain"),
+                removal = parseWorkspaceRemovalOffer(o, machineId, projectId),
             )
         }
     }

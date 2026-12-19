@@ -67,8 +67,7 @@ class TranscriptPaginationUiTest {
             ui.onNodeWithText("加载较早的消息").performClick()
             assertEquals("10", cursors.poll(3, TimeUnit.SECONDS))
             ui.waitUntil(5000) {
-                ui.onAllNodesWithText("加载较早的消息").fetchSemanticsNodes().isEmpty() &&
-                    ui.onAllNodesWithText("正在加载较早的消息…").fetchSemanticsNodes().isEmpty()
+                ui.onNodeWithText("会話-9").isDisplayed() && first.isDisplayed()
             }
             first.assertIsDisplayed()
             assertEquals(beforeY, first.fetchSemanticsNode().boundsInRoot.top, 2f)

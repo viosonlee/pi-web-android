@@ -536,6 +536,9 @@ internal fun ProjectsScreen(
     var machines by remember(gateway) { mutableStateOf<List<MachineInfo>>(emptyList()) }
     var machineError by remember(gateway) { mutableStateOf(false) }
     var menuOpen by remember(gateway) { mutableStateOf(false) }
+    var selectedWorktreeProject by remember(client) { mutableStateOf<Project?>(null) }
+    var removalOffer by remember(client) { mutableStateOf<org.viosonlee.piweb.api.WorkspaceRemovalOffer?>(null) }
+    var removalNotice by remember(client) { mutableStateOf<String?>(null) }
     val selectedId by rememberUpdatedState(client.defaultMachineId)
     var loading by remember(client, reloadKey) { mutableStateOf(true) }
     var error by remember(client, reloadKey) { mutableStateOf<String?>(null) }
@@ -612,6 +615,7 @@ internal fun ProjectsScreen(
             Text("无法读取机器列表，可点「刷新」重试。", color = MaterialTheme.colorScheme.error)
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        removalNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -628,8 +632,13 @@ internal fun ProjectsScreen(
                                 SingleTitle(group.project.name, style = MaterialTheme.typography.titleMedium)
                                 SingleTitle(group.project.path, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
-                                Text("工作区", style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.padding(top = 8.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("工作区", style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { selectedWorktreeProject = group.project }) {
+                                        Text("新建 Git 工作树")
+                                    }
+                                }
                                 group.error?.let {
                                     Text("无法读取工作区：$it", color = MaterialTheme.colorScheme.error)
                                 }
@@ -639,17 +648,22 @@ internal fun ProjectsScreen(
                             }
                             group.workspaces.forEach { workspace ->
                                 HorizontalDivider(Modifier.padding(horizontal = 14.dp))
-                                Column(
-                                    Modifier.fillMaxWidth()
-                                        .clickable { onOpenWorkspace(group.project, workspace) }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                ) {
-                                    val name = workspace.label.ifBlank {
-                                        if (workspace.isMain) "主工作区" else workspace.path.substringAfterLast('/')
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(
+                                        Modifier.weight(1f)
+                                            .clickable { onOpenWorkspace(group.project, workspace) }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    ) {
+                                        val name = workspace.label.ifBlank {
+                                            if (workspace.isMain) "主工作区" else workspace.path.substringAfterLast('/')
+                                        }
+                                        SingleTitle(if (workspace.isMain && name != "主工作区") "$name · 主工作区" else name)
+                                        SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                                     }
-                                    SingleTitle(if (workspace.isMain && name != "主工作区") "$name · 主工作区" else name)
-                                    SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                                    workspace.removal?.let { offer ->
+                                        TextButton(onClick = { removalOffer = offer }) { Text("移除") }
+                                    }
                                 }
                             }
                         }
@@ -657,6 +671,25 @@ internal fun ProjectsScreen(
                 }
             }
         }
+    }
+    selectedWorktreeProject?.let { project ->
+        org.viosonlee.piweb.ui.WorkspaceWorktreeDialog(
+            client, project, onRefresh = { reloadKey++ }, onDismiss = { selectedWorktreeProject = null },
+        )
+    }
+    removalOffer?.let { offer ->
+        org.viosonlee.piweb.ui.WorkspaceRemovalDialog(
+            client, offer, onDismiss = { removalOffer = null },
+            onRun = { run ->
+                removalOffer = null
+                removalNotice = "移除任务已提交（${run.id}，${run.status}）。这是后台任务，完成后请刷新工作区。"
+            },
+            onNeedsRefresh = { message ->
+                removalOffer = null
+                removalNotice = message
+                reloadKey++
+            },
+        )
     }
 }
 
