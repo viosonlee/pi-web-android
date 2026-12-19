@@ -1038,7 +1038,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                 } else {
                     client.startOAuthLogin(provider.id)
                 }
-            }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
+            }.onSuccess { flow = it }
                 .onFailure { error = it.message }
         }
     }
@@ -1130,7 +1130,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                             requestId,
                                                             value,
                                                         )
-                                                    }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
+                                                    }.onSuccess { if (flow?.flowId == currentFlow.flowId) flow = it }
                                                         .onFailure { error = it.message }
                                                 }
                                             },
@@ -1146,7 +1146,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                             scope.launch {
                                                 runCatching {
                                                     client.cancelOAuthFlow(currentFlow.flowId)
-                                                }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
+                                                }.onSuccess { if (flow?.flowId == currentFlow.flowId) flow = it }
                                                     .onFailure { error = it.message }
                                             }
                                         }) { Text("取消") }
