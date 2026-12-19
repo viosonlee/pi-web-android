@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -173,19 +174,12 @@ fun FilesScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { back() },
-            ) { Text("← 返回") }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(project.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "/" + currentPath,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
+        MobileHeader(project.name, "/$currentPath", ::back) {
+            ReloadButton { abandonOpen(); reloadKey++ }
+            MoreActions("新建") { close ->
+                DropdownMenuItem(text = { Text("新建文件") }, onClick = { close(); dialog = FileDialog.NewFile })
+                DropdownMenuItem(text = { Text("新建文件夹") }, onClick = { close(); dialog = FileDialog.NewFolder })
             }
-            TextButton(onClick = { abandonOpen(); reloadKey++ }) { Text("刷新") }
         }
         // パンくず
         Row(
@@ -200,10 +194,6 @@ fun FilesScreen(
                     onClick = { navigateTo(segments.take(index + 1).joinToString("/")) },
                 ) { Text(segment) }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { dialog = FileDialog.NewFile }) { Text("新建文件") }
-            Button(onClick = { dialog = FileDialog.NewFolder }) { Text("新建文件夹") }
         }
         error?.let {
             Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
@@ -245,26 +235,19 @@ fun FilesScreen(
                             }
                         },
                     ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(
-                                (if (entry.isDirectory) "📁 " else "📄 ") + entry.name,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                listOfNotNull(
-                                    entry.size?.let { formatSize(it) },
+                        Row(Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                SingleTitle(entry.name)
+                                SingleTitle(listOfNotNull(
+                                    if (entry.isDirectory) "文件夹" else entry.size?.let { formatSize(it) },
                                     entry.modifiedAt?.take(16)?.replace('T', ' '),
-                                    if (entry.type == "symlink") "symlink" else null,
-                                ).joinToString(" · "),
-                                fontSize = 12.sp,
-                            )
-                            Row {
-                                TextButton(onClick = { dialog = FileDialog.Rename(entry) }) {
-                                    Text("重命名")
-                                }
-                                TextButton(onClick = { dialog = FileDialog.Delete(entry) }) {
-                                    Text("删除")
-                                }
+                                    if (entry.type == "symlink") "链接" else null,
+                                ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, scroll = false)
+                            }
+                            MoreActions("文件操作") { close ->
+                                DropdownMenuItem(text = { Text("重命名") }, onClick = { close(); dialog = FileDialog.Rename(entry) })
+                                DropdownMenuItem(text = { Text("删除") }, onClick = { close(); dialog = FileDialog.Delete(entry) })
                             }
                         }
                     }
@@ -368,19 +351,9 @@ private fun FileEditor(
     val previewOnly = initial.binary || initial.mediaType == "image" || initial.mediaType == "pdf" || initial.truncated
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 返回") }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(path.substringAfterLast('/'), fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(
-                    listOfNotNull(
-                        formatSize(initial.size),
-                        initial.language,
-                        initial.modifiedAt.take(16).replace('T', ' '),
-                    ).joinToString(" · "),
-                    fontSize = 12.sp,
-                )
-            }
+        MobileHeader(path.substringAfterLast('/'), listOfNotNull(
+            formatSize(initial.size), initial.language, initial.modifiedAt.take(16).replace('T', ' '),
+        ).joinToString(" · "), onBack) {
             if (!previewOnly && !editing) {
                 Button(onClick = { editing = true }) { Text("编辑") }
             }

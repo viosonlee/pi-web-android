@@ -2,6 +2,10 @@ package org.viosonlee.piweb
 
 import android.content.Context
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -57,7 +61,8 @@ class UpdateEntryTest {
             ui.runOnUiThread {
                 ui.activity.setContent {
                     androidx.compose.runtime.key(manual) {
-                        UpdateChecker(profile, manual, if (manual) workspace else null, http) {}
+                        var open by remember { mutableStateOf(true) }
+                        if (open) UpdateChecker(profile, manual, if (manual) workspace else null, http) { open = false }
                     }
                 }
             }
@@ -73,8 +78,9 @@ class UpdateEntryTest {
         awaitPrompt()
         val prefs = ui.activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
         assertEquals(workspace, UpdateWorkspace.decode(prefs.getString("workspace", null)!!))
+        ui.onNodeWithText("稍后").performClick()
+        ui.onNodeWithText("立即更新").assertDoesNotExist()
         launchCheck(false)
-        ui.waitForIdle()
         awaitPrompt()
     }
 }

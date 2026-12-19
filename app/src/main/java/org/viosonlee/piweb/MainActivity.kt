@@ -1,24 +1,33 @@
 package org.viosonlee.piweb
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -26,13 +35,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,55 +64,42 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.WebSocket
 import org.json.JSONObject
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.viosonlee.piweb.api.AskRequestInfo
 import org.viosonlee.piweb.api.ChatMessage
+import org.viosonlee.piweb.api.ChatPart
+import org.viosonlee.piweb.api.CommandResultInfo
 import org.viosonlee.piweb.api.LOCAL_MACHINE_ID
 import org.viosonlee.piweb.api.MachineInfo
-import org.viosonlee.piweb.api.machines
-import org.viosonlee.piweb.api.ChatPart
+import org.viosonlee.piweb.api.ModelInfo
 import org.viosonlee.piweb.api.PartKind
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.Project
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.api.SessionStatus
-import org.viosonlee.piweb.api.Workspace
-import org.viosonlee.piweb.api.AskRequestInfo
-import org.viosonlee.piweb.api.ModelInfo
+import org.viosonlee.piweb.api.SessionTreeSnapshot
 import org.viosonlee.piweb.api.SlashCommandInfo
+import org.viosonlee.piweb.api.Workspace
 import org.viosonlee.piweb.api.chatAnswerDialog
 import org.viosonlee.piweb.api.chatCancelAsk
 import org.viosonlee.piweb.api.chatCancelDialog
 import org.viosonlee.piweb.api.chatCommands
+import org.viosonlee.piweb.api.chatForkTree
 import org.viosonlee.piweb.api.chatModels
+import org.viosonlee.piweb.api.chatNavigateTree
 import org.viosonlee.piweb.api.chatRespondToCommand
 import org.viosonlee.piweb.api.chatRunCommand
-import org.viosonlee.piweb.api.CommandResultInfo
-import org.viosonlee.piweb.api.SessionTreeSnapshot
-import org.viosonlee.piweb.api.chatForkTree
-import org.viosonlee.piweb.api.chatNavigateTree
-import org.viosonlee.piweb.ui.SessionTreeDialog
-import org.viosonlee.piweb.ui.UiRequestEpoch
 import org.viosonlee.piweb.api.chatSetModel
 import org.viosonlee.piweb.api.chatSetThinkingLevel
 import org.viosonlee.piweb.api.chatSubmitAsk
 import org.viosonlee.piweb.api.chatThinkingLevels
+import org.viosonlee.piweb.api.machines
 import org.viosonlee.piweb.api.parseAskRequest
 import org.viosonlee.piweb.api.parsePendingDialog
-import org.viosonlee.piweb.ui.AskCard
-import org.viosonlee.piweb.ui.DialogCard
-import org.viosonlee.piweb.ui.SessionImagePart
-import org.viosonlee.piweb.ui.FilesScreen
-import org.viosonlee.piweb.ui.ManageScreen
-import org.viosonlee.piweb.ui.MarkdownText
-import org.viosonlee.piweb.ui.ModelPickerDialog
-import org.viosonlee.piweb.ui.SlashCommandHints
-import org.viosonlee.piweb.ui.UpdateChecker
-import org.viosonlee.piweb.ui.UpdateWorkspace
-import org.viosonlee.piweb.ui.TerminalScreen
-import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
+import org.viosonlee.piweb.ui.*
 
 /** Accepts an entry link, a bare token, or a full pi_auth cookie; returns the Cookie header value. */
 internal fun normalizeCookie(input: String): String {
@@ -147,12 +143,21 @@ private sealed interface Screen {
 }
 
 class MainActivity : ComponentActivity() {
+    private var destination by mutableStateOf<CompletionTarget?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        destination = consumeCompletion(this, intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        destination = consumeCompletion(this, intent)
         setContent {
-            org.viosonlee.piweb.ui.PiWebTheme {
-                Surface(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-                    PiWebApp(this)
+            PiWebTheme {
+                Surface(modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                    PiWebApp(this, destination) { destination = null }
                 }
             }
         }
@@ -160,7 +165,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun PiWebApp(context: Context) {
+private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed: () -> Unit) {
     val prefs = remember { context.getSharedPreferences("servers", Context.MODE_PRIVATE) }
     // 起動時に現在分と保存済み全サーバーの Cookie を読み、旧平文は暗号化して回書きする。
     val loaded = remember { loadAndMigrateProfiles(prefs) }
@@ -201,6 +206,36 @@ private fun PiWebApp(context: Context) {
     var machineId by remember(gateway) { mutableStateOf(LOCAL_MACHINE_ID) }
     val client = remember(gateway, machineId) { gateway.forMachine(machineId) }
     var updates by remember { mutableStateOf<UpdateMode?>(UpdateMode.Startup) }
+    fun viewResult(target: CompletionTarget) {
+        consumed()
+        if (currentCredentialOk && profile.baseUrl == target.server) {
+            machineId = target.machine
+            val project = Project(target.project, target.project, target.cwd)
+            val workspace = Workspace(target.workspace, target.project, target.cwd, "", false)
+            screen = Screen.Chat(target.ref(), project, workspace)
+        } else {
+            authError = "请先连接任务所在的服务器"
+            screen = Screen.Settings
+        }
+    }
+    destination?.takeUnless { profileBusy }?.let { target ->
+        val current = screen
+        val sameChat = current is Screen.Chat && profile.baseUrl == target.server &&
+            machineId == target.machine && current.session.id == target.session && current.session.cwd == target.cwd
+        if (sameChat) {
+            LaunchedEffect(target) { consumed() }
+        } else if (current is Screen.Chat || current is Screen.Files || current is Screen.Terminal) {
+            AlertDialog(
+                onDismissRequest = consumed,
+                title = { Text("打开任务结果？") },
+                text = { Text("将离开当前页面，尚未保存的内容可能丢失。") },
+                dismissButton = { TextButton(onClick = consumed) { Text("留在此页") } },
+                confirmButton = { TextButton(onClick = { viewResult(target) }) { Text("查看会话") } },
+            )
+        } else {
+            LaunchedEffect(target) { viewResult(target) }
+        }
+    }
     updates?.let { mode ->
         val current = screen as? Screen.Sessions
         val candidate = current?.let { UpdateWorkspace(profile.baseUrl, machineId, it.project.id, it.workspace.id) }
@@ -268,13 +303,18 @@ private fun PiWebApp(context: Context) {
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
         )
-        is Screen.Chat -> androidx.compose.runtime.key(client, current.session.id) {
+        is Screen.Chat -> androidx.compose.runtime.key(client, current.session.cwd, current.session.id) {
+            val watch = remember(current.session.id, client) {
+                CompletionWatch(context, CompletionTarget(profile.baseUrl, machineId, current.project.id,
+                    current.workspace.id, current.session.cwd, current.session.id))
+            }
             ChatScreen(
-            client = client,
-            session = current.session,
-            initialDraft = current.initialDraft,
-            onBack = { screen = Screen.Sessions(current.project, current.workspace) },
-            onSwitchSession = { s2, d -> screen = Screen.Chat(s2, current.project, current.workspace, d ?: "") },
+                watch = watch,
+                client = client,
+                session = current.session,
+                initialDraft = current.initialDraft,
+                onBack = { screen = Screen.Sessions(current.project, current.workspace) },
+                onSwitchSession = { s2, d -> screen = Screen.Chat(s2, current.project, current.workspace, d ?: "") },
             )
         }
     }
@@ -404,8 +444,10 @@ private fun SettingsScreen(
             .verticalScroll(androidx.compose.foundation.rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("PI WEB 服务器设置", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        SingleTitle("PI WEB 服务器设置", style = MaterialTheme.typography.headlineSmall)
         TextButton(onClick = onUpdates) { Text("应用更新") }
+        CompletionSetting()
+        HorizontalDivider()
         authError?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
         }
@@ -414,8 +456,8 @@ private fun SettingsScreen(
             for (saved in savedProfiles) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(saved.name.ifBlank { saved.baseUrl }, fontWeight = FontWeight.Bold)
-                        Text(saved.baseUrl, fontSize = 12.sp)
+                        SingleTitle(saved.name.ifBlank { saved.baseUrl })
+                        SingleTitle(saved.baseUrl, style = MaterialTheme.typography.bodySmall, scroll = false)
                     }
                     if (saved.credential.canConnect) {
                         TextButton(enabled = !busy, onClick = { onSwitch(saved) }) { Text("连接") }
@@ -530,26 +572,25 @@ private fun ProjectsScreen(
     val machineLabel = currentMachine?.name?.ifBlank { null }
         ?: if (client.defaultMachineId == LOCAL_MACHINE_ID) "本机" else client.defaultMachineId
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("项目", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(serverName, fontSize = 12.sp)
-            }
-            TextButton(onClick = { reloadKey++ }) { Text("刷新") }
-            TextButton(onClick = onOpenManage) { Text("管理") }
-            TextButton(onClick = onOpenSettings) { Text("设置") }
+        MobileHeader("项目", serverName) {
+            ReloadButton { reloadKey++ }
+            IconButton(onClick = onOpenManage) { Icon(Icons.Rounded.Build, "管理") }
+            IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "设置") }
         }
         Box {
-            TextButton(onClick = { menuOpen = true }) { Text("机器：$machineLabel ▾") }
+            androidx.compose.material3.FilledTonalButton(onClick = { menuOpen = true }) {
+                SingleTitle("机器 · $machineLabel", Modifier.weight(1f, fill = false))
+                Icon(Icons.Rounded.KeyboardArrowDown, "切换机器")
+            }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 val localName = machines.firstOrNull { it.id == LOCAL_MACHINE_ID }?.name?.ifBlank { null }
                 DropdownMenuItem(
-                    text = { Text(localName ?: "本机") },
+                    text = { SingleTitle(localName ?: "本机") },
                     onClick = { menuOpen = false; onSelectMachine(LOCAL_MACHINE_ID) },
                 )
                 machines.filter { it.id != LOCAL_MACHINE_ID }.forEach { machine ->
                     DropdownMenuItem(
-                        text = { Text(machine.name.ifBlank { machine.id }) },
+                        text = { SingleTitle(machine.name.ifBlank { machine.id }) },
                         onClick = { menuOpen = false; onSelectMachine(machine.id) },
                     )
                 }
@@ -572,11 +613,9 @@ private fun ProjectsScreen(
                             .clickable { onOpenWorkspace(project, workspace) },
                     ) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(
-                                if (workspace.isMain) project.name else "${project.name} / ${workspace.label}",
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(workspace.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            SingleTitle(if (workspace.isMain) project.name else "${project.name} / ${workspace.label}")
+                            SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                         }
                     }
                 }
@@ -586,82 +625,18 @@ private fun ProjectsScreen(
 }
 
 @Composable
-private fun SessionsScreen(
+internal fun ChatScreen(
     client: PiWebClient,
-    project: Project,
-    workspace: Workspace,
+    session: SessionInfo,
     onBack: () -> Unit,
-    onOpenSession: (SessionInfo) -> Unit,
-    onUpdates: () -> Unit,
-    onOpenFiles: () -> Unit,
-    onOpenTerminal: () -> Unit,
+    watch: CompletionWatch? = null,
+    initialDraft: String = "",
+    onSwitchSession: (SessionInfo, String?) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val sessions = remember { mutableStateListOf<SessionInfo>() }
-    var reloadKey by remember { mutableStateOf(0) }
-
-    LaunchedEffect(client, workspace.path, reloadKey) {
-        loading = true
-        error = null
-        try {
-            sessions.clear()
-            sessions += client.sessions(workspace.path).filter { !it.archived }
-        } catch (e: Exception) {
-            error = e.message
-        }
-        loading = false
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 返回") }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(project.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text(workspace.path, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
-            TextButton(onClick = onOpenFiles) { Text("文件") }
-            TextButton(onClick = onOpenTerminal) { Text("终端") }
-            Button(onClick = {
-                scope.launch {
-                    runCatching { client.startSession(workspace.path) }
-                        .onSuccess(onOpenSession)
-                        .onFailure { error = it.message }
-                }
-            }) { Text("新建") }
-        }
-        TextButton(onClick = onUpdates) { Text("应用更新") }
-        when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            error != null -> Text("错误：$error", color = MaterialTheme.colorScheme.error)
-            sessions.isEmpty() -> Text("没有会话，点「新建」开始。")
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(sessions) { session ->
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenSession(session) },
-                    ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(session.title, fontWeight = FontWeight.Bold, maxLines = 2)
-                            Text(
-                                "${session.messageCount} 条 · ${session.modified.take(16).replace('T', ' ')}",
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> Unit, initialDraft: String = "", onSwitchSession: (SessionInfo, String?) -> Unit = { _, _ -> }) {
-    val scope = rememberCoroutineScope()
     val messages = remember { mutableStateListOf<ChatMessage>() }
+    val tray = remember(client, session.id) { NoticeTrayState(client, session, scope) }
+    var title by remember(session.id) { mutableStateOf(session.title) }
     var status by remember { mutableStateOf(SessionStatus(false, false, null, null)) }
     var error by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf(initialDraft) }
@@ -688,7 +663,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     }
 
     fun applyCommandResult(result: CommandResultInfo) {
-        result.message?.takeIf { it.isNotBlank() }?.let { error = it }
+        result.message?.let { tray.command(it, if (result.type == "unsupported") "warning" else "info") }
         when (result.type) {
             "select" -> if (result.requestId != null) commandSelect = result
             "tree" -> { treeError = null; treeSnapshot = result.tree }
@@ -788,12 +763,15 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
 
     fun applyEvent(event: JSONObject) {
         when (event.optString("type")) {
+            "notifications.inbox" -> tray.receive(event)
+            "command.output" -> tray.command(event.optString("message"), event.optString("level"))
+            "session.name" -> title = event.optString("name").ifBlank { session.firstMessage.ifBlank { session.id } }
             "message.append", "assistant.start" -> {
                 event.optJSONObject("message")?.let { raw ->
                     val streamId = raw.optString("streamId").ifBlank { null }
                         ?: event.optString("streamId").ifBlank { null }
                     val parsed = PiWebClient.parseMessage(raw)
-                    messages += parsed.copy(streamId = streamId)
+                    if (PiWebClient.isVisible(raw)) messages += parsed.copy(streamId = streamId)
                     val ask = raw.optJSONObject("details")?.optJSONObject("ask")
                         ?.let { parseAskRequest(it) }
                     if (ask != null) askRequest = ask
@@ -802,7 +780,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             }
             // 最終メッセージでストリーミング途中の行を校正する（上流 applyFinalMessage 相当）。
             "message.end" -> event.optJSONObject("message")?.let { raw ->
-                applyFinalMessage(messages, raw)
+                if (PiWebClient.isVisible(raw)) applyFinalMessage(messages, raw)
                 val ask = raw.optJSONObject("details")?.optJSONObject("ask")
                     ?.let { parseAskRequest(it) }
                 if (ask != null) askRequest = ask
@@ -857,9 +835,19 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
                 }
             }
-            "status.update" -> event.optJSONObject("status")?.let { status = PiWebClient.parseStatus(it) }
-            "agent.start" -> status = status.copy(isStreaming = true)
-            "agent.end" -> status = status.copy(isStreaming = false)
+            "status.update" -> event.optJSONObject("status")?.let {
+                val wasStreaming = status.isStreaming
+                status = PiWebClient.parseStatus(it)
+                if (status.isStreaming) watch?.start() else if (wasStreaming) watch?.ended()
+            }
+            "agent.start" -> {
+                status = status.copy(isStreaming = true)
+                watch?.start()
+            }
+            "agent.end" -> {
+                status = status.copy(isStreaming = false)
+                watch?.ended()
+            }
             "session.error" -> error = event.optString("message")
             "session.tree.changed" -> {
                 if (!treeBusy) treeSnapshot = null
@@ -913,6 +901,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 onOpen = {
                     scope.launch {
                         if (!isCurrent()) return@launch
+                        tray.refresh()
                         var synced = false
                         var tries = 0
                         while (!synced && isCurrent()) {
@@ -924,6 +913,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 snapshot.partial?.let { messages += it }
                                 askRequest = snapshot.ask
                                 status = snapshot.status
+                                if (status.isStreaming) watch?.start() else watch?.ended()
                                 error = null
                                 replay.join(snapshot.seq)
                                 attempt = 0
@@ -959,74 +949,80 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 返回") }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(session.title, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(
-                    listOfNotNull(
-                        status.modelLabel,
-                        status.thinkingLevel?.let { "思考：$it" },
-                        if (status.isStreaming) "运行中" else null,
-                    ).joinToString(" · "),
-                    fontSize = 11.sp,
-                )
-            }
-            TextButton(onClick = { showModels = true }) { Text("模型") }
-            TextButton(onClick = { showThinking = true }) { Text("思考") }
+    Column(modifier = Modifier.fillMaxSize()) {
+        MobileHeader(title, listOfNotNull(
+            if (status.isStreaming) "运行中" else null, status.modelLabel, status.thinkingLevel,
+        ).joinToString(" · "), onBack) {
             if (status.isStreaming) {
-                OutlinedButton(onClick = {
-                    scope.launch { runCatching { client.abort(session) } }
-                }) { Text("停止") }
+                TextButton(onClick = {
+                    scope.launch {
+                        runCatching { client.abort(session) }.onSuccess { watch?.cancel() }.onFailure { error = it.message }
+                    }
+                }) { Text("停止", color = MaterialTheme.colorScheme.error) }
+            }
+            MoreActions("会话选项") { close ->
+                DropdownMenuItem(text = { Text("选择模型") }, onClick = { close(); showModels = true })
+                DropdownMenuItem(text = { Text("思考等级") }, onClick = { close(); showThinking = true })
+                DropdownMenuItem(text = { Text("刷新会话通知") }, onClick = { close(); tray.refresh() })
             }
         }
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-        }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(messages) { message -> MessageBubble(message, client, session) }
-        }
-        for (dialog in status.pendingDialogs) {
-            key(dialog.dialogId) {
-                DialogCard(
-                    dialog = dialog,
-                    onAnswer = { value ->
-                        submitDialog(dialog.dialogId) { client.chatAnswerDialog(session, dialog.dialogId, value) }
-                    },
-                    onCancel = {
-                        submitDialog(dialog.dialogId) { client.chatCancelDialog(session, dialog.dialogId) }
-                    },
-                )
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            val trayHeight = (maxHeight * 0.42f).coerceAtLeast(56.dp)
+            Column(Modifier.fillMaxSize()) {
+                NoticeTray(tray, Modifier.heightIn(max = trayHeight))
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp).heightIn(max = 76.dp)
+                            .verticalScroll(androidx.compose.foundation.rememberScrollState()))
+                }
+                LazyColumn(
+                    state = listState, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(messages) { message -> MessageBubble(message, client, session) }
+                }
+                Column(Modifier.fillMaxWidth().heightIn(max = this@BoxWithConstraints.maxHeight * 0.60f)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp)) {
+                    for (dialog in status.pendingDialogs) {
+                        key(dialog.dialogId) {
+                            DialogCard(
+                                dialog = dialog,
+                                onAnswer = { value ->
+                                    submitDialog(dialog.dialogId) { client.chatAnswerDialog(session, dialog.dialogId, value) }
+                                },
+                                onCancel = {
+                                    submitDialog(dialog.dialogId) { client.chatCancelDialog(session, dialog.dialogId) }
+                                },
+                            )
+                        }
+                    }
+                    askRequest?.let { ask ->
+                        AskCard(
+                            request = ask,
+                            onSubmit = { answers ->
+                                scope.launch {
+                                    runCatching { client.chatSubmitAsk(session, ask.askId, answers) }
+                                        .onSuccess { if (askRequest?.askId == ask.askId) askRequest = null }
+                                        .onFailure { error = it.message }
+                                }
+                            },
+                            onCancel = {
+                                scope.launch {
+                                    runCatching { client.chatCancelAsk(session, ask.askId) }
+                                        .onSuccess { if (askRequest?.askId == ask.askId) askRequest = null }
+                                        .onFailure { error = "取消失败：${it.message}" }
+                                }
+                            },
+                        )
+                    }
+                }
             }
-        }
-        askRequest?.let { ask ->
-            AskCard(
-                request = ask,
-                onSubmit = { answers ->
-                    scope.launch {
-                        runCatching { client.chatSubmitAsk(session, ask.askId, answers) }
-                            .onSuccess { if (askRequest?.askId == ask.askId) askRequest = null }
-                            .onFailure { error = it.message }
-                    }
-                },
-                onCancel = {
-                    scope.launch {
-                        runCatching { client.chatCancelAsk(session, ask.askId) }
-                            .onSuccess { if (askRequest?.askId == ask.askId) askRequest = null }
-                            .onFailure { error = "取消失败：${it.message}" }
-                    }
-                },
-            )
         }
         commandSelect?.let { select ->
             AlertDialog(
                 onDismissRequest = { commandSelect = null },
-                title = { Text(select.title ?: "请选择") },
+                title = { SingleTitle(select.title ?: "请选择") },
                 text = {
                     Column(
                         modifier = Modifier.verticalScroll(
@@ -1091,6 +1087,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
         }
         SlashCommandHints(
             query = draft,
+            modifier = Modifier.padding(horizontal = 12.dp).heightIn(max = 140.dp),
             commands = commands,
             onPick = { draft = "/${it.name} " },
         )
@@ -1128,7 +1125,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     "附件：${pending.name}" +
                         if (pending.isInlineImage) "（图片直发）" else "（保存到工作区后引用）",
                     fontSize = 12.sp,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(start = 16.dp), maxLines = 1,
                 )
                 TextButton(enabled = !sending, onClick = {
                     cancelAttachmentRead()
@@ -1136,92 +1133,75 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 }) { Text("移除") }
             }
         }
-        HorizontalDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (attachmentReading) {
-                TextButton(onClick = ::cancelAttachmentRead) { Text("取消读取") }
-            } else {
-                OutlinedButton(onClick = { pickAttachment.launch("*/*") }, enabled = !sending) { Text("附件") }
-            }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                label = { Text("消息") },
-                enabled = !sending,
-                modifier = Modifier.weight(1f),
-                maxLines = 6,
-            )
-            Button(
-                enabled = (draft.isNotBlank() || attachment != null) && !sending && !attachmentReading,
-                onClick = {
-                    if (sending || attachmentReading) return@Button
-                    val text = draft.trim()
-                    val sentAttachment = attachment
-                    if (text.startsWith("/") && sentAttachment != null) {
-                        // スラッシュコマンドは添付を受け付けない。黙って捨てず明示する。
-                        error = "斜杠命令不能带附件，请先移除附件或改发普通消息"
-                        return@Button
-                    }
-                    draft = ""
-                    attachment = null
-                    sending = true
-                    scope.launch {
-                        runCatching {
-                            when {
-                                text.startsWith("/") -> {
-                                    val result = client.chatRunCommand(session, text)
-                                    applyCommandResult(result)
-                                }
-                                sentAttachment == null -> client.prompt(session, text)
-                                sentAttachment.isInlineImage -> client.prompt(
-                                    session, text,
-                                    attachments = org.json.JSONArray()
-                                        .put(sentAttachment.toJson("image")),
+        MessageComposer(
+            draft, { draft = it }, sending, attachmentReading, attachment != null,
+            onAttach = { if (attachmentReading) cancelAttachmentRead() else pickAttachment.launch("*/*") },
+            onSend = send@{
+                if (sending || attachmentReading) return@send
+                val text = draft.trim()
+                val sentAttachment = attachment
+                if (text.startsWith("/") && sentAttachment != null) {
+                    // スラッシュコマンドは添付を受け付けない。黙って捨てず明示する。
+                    error = "斜杠命令不能带附件，请先移除附件或改发普通消息"
+                    return@send
+                }
+                draft = ""
+                attachment = null
+                sending = true
+                scope.launch {
+                    runCatching {
+                        when {
+                            text.startsWith("/") -> {
+                                val result = client.chatRunCommand(session, text)
+                                applyCommandResult(result)
+                            }
+                            sentAttachment == null -> client.prompt(session, text)
+                            sentAttachment.isInlineImage -> client.prompt(
+                                session, text,
+                                attachments = org.json.JSONArray()
+                                    .put(sentAttachment.toJson("image")),
+                            )
+                            else -> {
+                                // 一般ファイルは saveAttachments で保存し、
+                                // 戻り値の path を @path で本文に参照する（上流の流儀）。
+                                val saved = client.saveAttachments(
+                                    session,
+                                    org.json.JSONArray()
+                                        .put(sentAttachment.toJson("file")),
                                 )
-                                else -> {
-                                    // 一般ファイルは saveAttachments で保存し、
-                                    // 戻り値の path を @path で本文に参照する（上流の流儀）。
-                                    val saved = client.saveAttachments(
-                                        session,
-                                        org.json.JSONArray()
-                                            .put(sentAttachment.toJson("file")),
-                                    )
-                                    require(saved.isNotEmpty()) {
-                                        "附件保存失败：服务端未返回路径"
-                                    }
-                                    val references = saved.joinToString(" ") { file ->
-                                        if (file.path.contains(' ')) "@\"${file.path}\""
-                                        else "@${file.path}"
-                                    }
-                                    client.prompt(
-                                        session,
-                                        if (text.isBlank()) references
-                                        else "$text\n\n$references",
-                                    )
+                                require(saved.isNotEmpty()) {
+                                    "附件保存失败：服务端未返回路径"
                                 }
+                                val references = saved.joinToString(" ") { file ->
+                                    if (file.path.contains(' ')) "@\"${file.path}\""
+                                    else "@${file.path}"
+                                }
+                                client.prompt(
+                                    session,
+                                    if (text.isBlank()) references
+                                    else "$text\n\n$references",
+                                )
                             }
-                        }.onFailure {
-                            // 明確なサーバー拒否（4xx）と結果不明を区別する。
-                            val message = it.message ?: "发送失败"
-                            error = if (Regex("HTTP 4\\d\\d").containsMatchIn(message) ||
-                                message.contains("附件保存失败")
-                            ) {
-                                "发送被服务端拒绝：$message"
-                            } else {
-                                "发送结果不确定：$message。重发前请先确认历史"
-                            }
-                            if (draft.isBlank()) draft = text
-                            if (attachment == null) attachment = sentAttachment
                         }
-                        sending = false
+                    }.onSuccess {
+                        if (!text.startsWith("/")) watch?.start()
+                    }.onFailure {
+                        // 明確なサーバー拒否（4xx）と結果不明を区別する。
+                        val message = it.message ?: "发送失败"
+                        error = if (Regex("HTTP 4\\d\\d").containsMatchIn(message) ||
+                            message.contains("附件保存失败")
+                        ) {
+                            "发送被服务端拒绝：$message"
+                        } else {
+                            "发送结果不确定：$message。重发前请先确认历史"
+                        }
+                        if (draft.isBlank()) draft = text
+                        if (attachment == null) attachment = sentAttachment
                     }
-                },
-            ) { Text("发送") }
-        }
+                    sending = false
+                }
+            },
+        )
     }
 }
 
@@ -1368,11 +1348,11 @@ internal fun appendDelta(
 private fun MessageBubble(message: ChatMessage, client: PiWebClient, session: SessionInfo) {
     val isUser = message.role == "user"
     if (isUser) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
-                modifier = Modifier.fillMaxWidth(0.85f),
+                modifier = Modifier.widthIn(max = maxWidth * 0.85f),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     for (part in message.parts) {
@@ -1385,14 +1365,14 @@ private fun MessageBubble(message: ChatMessage, client: PiWebClient, session: Se
         return
     }
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
+        SingleTitle(
             when (message.role) {
                 "assistant" -> "Pi"
+                "custom" -> message.customLabel ?: "插件消息"
                 "toolResult", "tool" -> "工具"
                 else -> message.role
             },
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(bottom = 2.dp),
         )

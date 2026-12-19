@@ -8,6 +8,13 @@ internal class SessionReplay(private val capacity: Int, private val applyEvent: 
     private var watermark: Long? = null
 
     fun receive(event: JSONObject): Boolean {
+        // These events are never part of a transcript snapshot. The inbox has its own revision.
+        when (event.optString("type")) {
+            "notifications.inbox", "command.output", "session.name" -> {
+                applyEvent(event)
+                return true
+            }
+        }
         val seen = watermark
         if (seen == null) {
             if (pending.size >= capacity) return false

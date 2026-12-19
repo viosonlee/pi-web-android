@@ -3,6 +3,7 @@ package org.viosonlee.piweb.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,8 +12,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -72,6 +81,10 @@ fun TerminalScreen(
     val scrollState = rememberScrollState()
 
     val attachEpoch = remember(api) { UiRequestEpoch() }
+    val listEpoch = remember(api) { UiRequestEpoch() }
+    var changing by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf<TerminalInfo?>(null) }
 
     fun invalidateConnection() {
         // Compose の再構成より先に、現在の画面から古い通知を遮断する。
@@ -101,19 +114,20 @@ fun TerminalScreen(
     BackHandler { leave() }
 
     suspend fun refreshList(isCurrent: () -> Boolean = { true }) {
+        val ticket = listEpoch.advance()
         try {
             val list = api.list()
-            if (isCurrent()) {
+            if (listEpoch.current(ticket) && isCurrent()) {
                 terminals.clear()
                 terminals += list
-                if (selectedId == null) selectTerminal(
+                if (list.none { it.id == selectedId }) selectTerminal(
                     list.firstOrNull { !it.exited }?.id ?: list.firstOrNull()?.id,
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isCurrent()) error = e.message
+            if (listEpoch.current(ticket) && isCurrent()) error = e.message
         }
     }
 
@@ -204,46 +218,91 @@ fun TerminalScreen(
         scrollState.animateScrollTo(scrollState.maxValue)
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { leave() }) { Text("← 返回") }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("终端", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                Text(workspacePath, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+    fun createTerminal() {
+        if (changing) return
+        changing = true
+        listEpoch.advance()
+        scope.launch {
+            try {
+                val created = api.create(cols, rows)
+                listEpoch.advance()
+                terminals.removeAll { it.id == created.id }
+                terminals.add(created)
+                selectTerminal(created.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message
+            } finally {
+                changing = false
             }
-            Button(onClick = {
-                val token = attachEpoch.token()
-                scope.launch {
-                    try {
-                        val created = api.create(cols, rows)
-                        if (attachEpoch.current(token)) selectTerminal(created.id)
-                        refreshList()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (attachEpoch.current(token)) error = e.message
-                    }
-                }
-            }) { Text("新建") }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+        MobileHeader("终端", workspacePath, ::leave) {
+            ReloadButton(!changing) { scope.launch { refreshList() } }
+            IconButton(enabled = !changing, onClick = ::createTerminal) { Icon(Icons.Rounded.Add, "新建终端") }
         }
 
-        if (terminals.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                terminals.forEach { terminal ->
-                    val label = terminal.name.ifBlank { terminal.id.take(8) } +
-                        if (terminal.exited) "（已结束）" else ""
-                    if (terminal.id == selectedId) {
-                        Button(onClick = { }) { Text(label, fontSize = 12.sp) }
-                    } else {
-                        OutlinedButton(onClick = { selectTerminal(terminal.id) }) {
-                            Text(label, fontSize = 12.sp)
+        val current = terminals.firstOrNull { it.id == selectedId }
+        if (current != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    TextButton(enabled = !changing, onClick = { picker = true }, modifier = Modifier.fillMaxWidth()) {
+                        SingleTitle(current.name.ifBlank { current.id }, Modifier.weight(1f))
+                        Icon(Icons.Rounded.KeyboardArrowDown, "切换终端")
+                    }
+                    DropdownMenu(expanded = picker, onDismissRequest = { picker = false }) {
+                        terminals.forEach { terminal ->
+                            DropdownMenuItem(
+                                text = { SingleTitle(terminal.name.ifBlank { terminal.id } + if (terminal.exited) "（已结束）" else "") },
+                                onClick = { picker = false; selectTerminal(terminal.id) },
+                            )
                         }
                     }
                 }
+                TextButton(enabled = !changing, onClick = { closing = current }) {
+                    Text("关闭终端", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                }
             }
+        } else if (!changing) {
+            Button(onClick = ::createTerminal) { Text("新建终端") }
+        }
+
+        closing?.let { target ->
+            AlertDialog(
+                onDismissRequest = { closing = null },
+                title = { Text("关闭终端？") },
+                text = { Column {
+                    SingleTitle(target.name.ifBlank { target.id })
+                    Text("将结束此终端及其正在运行的命令。只想暂时离开时，请使用返回。")
+                } },
+                dismissButton = { TextButton(onClick = { closing = null }) { Text("取消") } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        closing = null
+                        changing = true
+                        listEpoch.advance()
+                        scope.launch {
+                            try {
+                                api.close(target.id)
+                                listEpoch.advance()
+                                terminals.removeAll { it.id == target.id }
+                                if (selectedId == target.id) selectTerminal(
+                                    terminals.firstOrNull { !it.exited }?.id ?: terminals.firstOrNull()?.id,
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                error = e.message ?: "关闭失败，请重试"
+                            } finally {
+                                changing = false
+                            }
+                        }
+                    }) { Text("确认关闭", color = MaterialTheme.colorScheme.error) }
+                },
+            )
         }
 
         status?.let { Text(it, fontSize = 12.sp) }
@@ -261,7 +320,7 @@ fun TerminalScreen(
                 }
             }
             Text(
-                text = if (output.isBlank()) androidx.compose.ui.text.AnnotatedString("（无输出，点「新建」创建终端）") else ansiAnnotated(output),
+                text = if (output.isBlank()) androidx.compose.ui.text.AnnotatedString("（暂无输出）") else ansiAnnotated(output),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 12.sp,
                 modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(4.dp),
@@ -294,25 +353,7 @@ fun TerminalScreen(
                 }
             }
             OutlinedButton(onClick = { invalidateConnection(); attachKey++ }) { Text("重新连接", fontSize = 12.sp) }
-            selectedId?.let { terminalId ->
-                OutlinedButton(onClick = {
-                    val token = attachEpoch.token()
-                    scope.launch {
-                        try {
-                            api.close(terminalId)
-                            if (attachEpoch.current(token) && selectedId == terminalId) {
-                                selectTerminal(null)
-                                val refreshToken = attachEpoch.token()
-                                refreshList { attachEpoch.current(refreshToken) }
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (attachEpoch.current(token)) error = e.message
-                        }
-                    }
-                }) { Text("关闭", fontSize = 12.sp) }
-            }
+
         }
 
         Row(
@@ -328,7 +369,7 @@ fun TerminalScreen(
                 singleLine = true,
             )
             Button(
-                enabled = connectionReady,
+                enabled = connectionReady && !changing,
                 onClick = {
                     if (connection?.sendInput(draft + "\r") == true) draft = ""
                     else error = "终端未连接，命令未发送"

@@ -111,10 +111,7 @@ fun ManageScreen(client: PiWebClient, onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("← 返回") }
-                Text("管理", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            }
+            MobileHeader("管理", back = onBack)
             for (entry in ManagePage.entries) {
                 if (entry == ManagePage.MENU) continue
                 Card(
@@ -143,15 +140,8 @@ private fun PageScaffold(
     content: @Composable () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 管理") }
-            Text(
-                title,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-            if (onReload != null) TextButton(onClick = onReload) { Text("刷新") }
+        MobileHeader(title, back = onBack) {
+            if (onReload != null) ReloadButton(reload = onReload)
         }
         content()
     }
@@ -252,7 +242,7 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                         item {
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(14.dp)) {
-                                    Text(component.label, fontWeight = FontWeight.Bold)
+                                    SingleTitle(component.label)
                                     KeyValueRow("组件", component.component)
                                     KeyValueRow("运行版本", component.runtimeVersion)
                                     KeyValueRow("已安装版本", component.installedVersion)
@@ -273,7 +263,7 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                     items(current.messages) { (severity, title, body) ->
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
-                                Text("[$severity] $title", fontWeight = FontWeight.Bold)
+                                SingleTitle("[$severity] $title")
                                 Text(body, fontSize = 13.sp)
                             }
                         }
@@ -342,7 +332,7 @@ private fun MachinesPage(client: PiWebClient, onBack: () -> Unit) {
                 items(machines) { machine ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(machine.name, fontWeight = FontWeight.Bold)
+                            SingleTitle(machine.name)
                             KeyValueRow("ID", machine.id)
                             KeyValueRow("種別", machine.kind)
                             KeyValueRow("URL", machine.baseUrl)
@@ -495,7 +485,7 @@ private fun ProjectsManagePage(client: PiWebClient, onBack: () -> Unit) {
                 items(projects) { project ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp)) {
-                            Text(project.name, fontWeight = FontWeight.Bold)
+                            SingleTitle(project.name)
                             Text(project.path, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = {
@@ -656,7 +646,7 @@ private fun PluginsPage(client: PiWebClient, onBack: () -> Unit) {
                             Column(Modifier.padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(plugin.id, fontWeight = FontWeight.Bold)
+                                        SingleTitle(plugin.id)
                                         Text(
                                             "${plugin.scope} · ${plugin.source}",
                                             fontSize = 12.sp,
@@ -764,7 +754,7 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
                     items(current.packages) { pkg ->
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
-                                Text(pkg.source, fontWeight = FontWeight.Bold)
+                                SingleTitle(pkg.source)
                                 KeyValueRow("作用域", pkg.scope)
                                 KeyValueRow("導入先", pkg.installedPath)
                                 if (pkg.filtered) Text("有过滤", fontSize = 12.sp)
@@ -791,7 +781,7 @@ private fun PackagesPage(client: PiWebClient, onBack: () -> Unit) {
                         items(current.suggestions) { suggestion ->
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(14.dp)) {
-                                    Text(suggestion.label, fontWeight = FontWeight.Bold)
+                                    SingleTitle(suggestion.label)
                                     Text(suggestion.description, fontSize = 13.sp)
                                     Text(
                                         suggestion.source,
@@ -1219,7 +1209,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                         Column(Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(provider.name, fontWeight = FontWeight.Bold)
+                                    SingleTitle(provider.name)
                                     Text(
                                         "${provider.id} · ${provider.authType}",
                                         fontSize = 12.sp,

@@ -75,7 +75,8 @@ class TerminalApi(
     }
 
     suspend fun close(terminalId: String) {
-        request("terminal.close", JSONObject().put("terminalId", terminalId))
+        val result = request("terminal.close", JSONObject().put("terminalId", terminalId))
+        check(JSONObject(result).optBoolean("closed")) { "服务器未确认关闭终端" }
     }
 
     /** 終了済みターミナルを同じ cwd で再開する。 */

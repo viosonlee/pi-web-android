@@ -1,59 +1,51 @@
 package org.viosonlee.piweb.ui
 
+import android.os.Build
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
-import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
-private val PiColors = darkColorScheme(
-    primary = Color(0xFF2DD4BF),
-    onPrimary = Color(0xFF04211C),
-    primaryContainer = Color(0xFF0F3D36),
-    onPrimaryContainer = Color(0xFF99F6E4),
-    secondary = Color(0xFFFBBF24),
-    onSecondary = Color(0xFF2A1A00),
-    secondaryContainer = Color(0xFF3A2A05),
-    onSecondaryContainer = Color(0xFFFDE68A),
-    background = Color(0xFF0B0F14),
-    onBackground = Color(0xFFE6EDF3),
-    surface = Color(0xFF10161E),
-    onSurface = Color(0xFFE6EDF3),
-    surfaceVariant = Color(0xFF1A232F),
-    onSurfaceVariant = Color(0xFF9FB0C1),
-    outline = Color(0xFF2A3646),
-    outlineVariant = Color(0xFF1E2937),
-    error = Color(0xFFF87171),
-    onError = Color(0xFF2A0505),
-    errorContainer = Color(0xFF3D1114),
-    onErrorContainer = Color(0xFFFECACA),
+private val light = lightColorScheme(
+    primary = Color(0xFF006B5C), onPrimary = Color.White,
+    primaryContainer = Color(0xFFA2F2DE), onPrimaryContainer = Color(0xFF00201A),
+    secondary = Color(0xFF4A635D), secondaryContainer = Color(0xFFCDE8DF),
+    onSecondaryContainer = Color(0xFF08201B),
+    surface = Color(0xFFF5FBF8), background = Color(0xFFF5FBF8),
+    surfaceContainerLow = Color(0xFFEEF5F1), surfaceContainer = Color(0xFFE8EFEC),
+    surfaceContainerHigh = Color(0xFFE2EAE6), surfaceContainerHighest = Color(0xFFDDE4E0),
+    onSurface = Color(0xFF161D1B), onSurfaceVariant = Color(0xFF3E4945),
+    outlineVariant = Color(0xFFBEC9C4),
+)
+private val dark = darkColorScheme(
+    primary = Color(0xFF86D6C3), onPrimary = Color(0xFF00382F),
+    primaryContainer = Color(0xFF005044), onPrimaryContainer = Color(0xFFA2F2DE),
+    secondary = Color(0xFFB1CCC4), secondaryContainer = Color(0xFF334B46),
+    onSecondaryContainer = Color(0xFFCDE8DF),
+    surface = Color(0xFF0F1513), background = Color(0xFF0F1513),
+    surfaceContainerLow = Color(0xFF171E1C), surfaceContainer = Color(0xFF1B2220),
+    surfaceContainerHigh = Color(0xFF252C2A), surfaceContainerHighest = Color(0xFF303735),
+    onSurface = Color(0xFFDDE4E0), onSurfaceVariant = Color(0xFFBEC9C4),
+    outlineVariant = Color(0xFF3E4945),
 )
 
-private val PiShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
+private val rounded = Shapes(
+    extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
-)
-
-private val PiTypography = Typography(
-    titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-    labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium),
 )
 
 @Composable
 fun PiWebTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = PiColors, shapes = PiShapes, typography = PiTypography, content = content)
+    val night = isSystemInDarkTheme()
+    val colors = when {
+        Build.VERSION.SDK_INT >= 31 -> if (night) dynamicDarkColorScheme(LocalContext.current)
+            else dynamicLightColorScheme(LocalContext.current)
+        night -> dark
+        else -> light
+    }
+    MaterialTheme(colorScheme = colors, shapes = rounded, content = content)
 }

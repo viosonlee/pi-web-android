@@ -2,6 +2,7 @@ package org.viosonlee.piweb.ui
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -17,7 +18,11 @@ class UpdateFeedTest {
     @get:Rule val tmp = TemporaryFolder()
     private val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
     private val tls = HandshakeCertificates.Builder().heldCertificate(cert).addTrustedCertificate(cert.certificate).build()
-    private val server = MockWebServer().apply { useHttps(tls.sslSocketFactory(), false) }
+    private val server = MockWebServer().apply {
+        // setChunkedBody encodes HTTP/1.1 chunk frames. HTTP/2 has its own DATA framing.
+        protocols = listOf(Protocol.HTTP_1_1)
+        useHttps(tls.sslSocketFactory(), false)
+    }
     private val http = OkHttpClient.Builder().sslSocketFactory(tls.sslSocketFactory(), tls.trustManager).build()
     private val profile = ServerProfile("gateway", server.url("/nested").toString(), "pi_auth=fixture")
     private val workspace = UpdateWorkspace(profile.baseUrl, "remote host", "p", "w")

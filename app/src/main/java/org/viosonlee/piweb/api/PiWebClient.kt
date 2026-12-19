@@ -218,8 +218,8 @@ class PiWebClient private constructor(
         val root = JSONObject(getJson(path))
         val page = root.getJSONObject("page")
         val messagesArray = page.optJSONArray("messages") ?: JSONArray()
-        val messages = List(messagesArray.length()) { i ->
-            parseMessage(messagesArray.optJSONObject(i) ?: JSONObject())
+        val messages = (0 until messagesArray.length()).mapNotNull { i ->
+            messagesArray.optJSONObject(i)?.takeIf(::isVisible)?.let(::parseMessage)
         }
         val partial = root.optJSONObject("partial")?.let { parseMessage(it) }
         return TranscriptSnapshot(
@@ -339,11 +339,19 @@ class PiWebClient private constructor(
             )
         }
 
+        internal fun isVisible(raw: JSONObject): Boolean =
+            raw.optString("role") != "custom" || raw.optBoolean("display", true)
+
         /** Parses a Pi AgentMessage: {role, content: string | parts[]}. */
         fun parseMessage(o: JSONObject): ChatMessage {
             val role = o.optString("role", "unknown")
             val parts = mutableListOf<ChatPart>()
-            when (val content = o.opt("content")) {
+            val type = if (role == "custom") o.optString("customType").ifBlank { null } else null
+            val details = o.optJSONObject("details")
+            val sender = if (type == "session.message" && o.opt("content") is String && details?.opt("body") is String)
+                details.optString("sendingSessionId").ifBlank { null } else null
+            val label = if (sender != null) "来自会话 · $sender" else type?.let { "插件 · $it" }
+            when (val content = if (sender != null) details?.opt("body") else o.opt("content")) {
                 is String -> if (content.isNotBlank()) {
                     parts += ChatPart(
                         if (role == "toolResult") PartKind.TOOL_RESULT else PartKind.TEXT,
@@ -382,7 +390,7 @@ class PiWebClient private constructor(
                     }
                 }
             }
-            return ChatMessage(role, parts, o.optString("entryId").ifBlank { null }, o.optString("streamId").ifBlank { null })
+            return ChatMessage(role, parts, o.optString("entryId").ifBlank { null }, o.optString("streamId").ifBlank { null }, label)
         }
     }
 }

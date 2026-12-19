@@ -45,6 +45,7 @@ data class ChatMessage(
     val entryId: String? = null,
     /** ストリーミング中の assistant 行、またはツール行の toolCallId。message.end の照合に使う。 */
     val streamId: String? = null,
+    val customLabel: String? = null,
 ) {
     val plainText: String get() = parts.joinToString("\n") { it.text }
 }

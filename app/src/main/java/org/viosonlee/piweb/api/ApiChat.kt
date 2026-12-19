@@ -112,6 +112,7 @@ data class SessionStatusDetail(
     val contextPercent: Double?,
     val suggestedInput: String?,
     val warnings: List<String>,
+    val interventionRequired: Boolean = false,
 )
 
 // ---------- パス組み立て ----------
@@ -199,6 +200,7 @@ fun parseSessionStatusDetail(o: JSONObject): SessionStatusDetail {
     return SessionStatusDetail(
         sessionId = o.optString("sessionId"),
         isStreaming = o.optBoolean("isStreaming"),
+        interventionRequired = o.optBoolean("interventionRequired"),
         isCompacting = o.optBoolean("isCompacting"),
         isBashRunning = o.optBoolean("isBashRunning"),
         model = o.optJSONObject("model")?.let { parseModelInfo(it) },
@@ -449,8 +451,12 @@ suspend fun PiWebClient.chatCancelDialog(
 suspend fun PiWebClient.chatStatus(
     session: SessionInfo,
     machineId: String = defaultMachineId,
-): SessionStatusDetail =
-    parseSessionStatusDetail(JSONObject(rawRequest("GET", sessionQueryPath(session, "status", machineId))))
+): SessionStatusDetail {
+    val status = JSONObject(rawRequest("GET", sessionQueryPath(session, "status", machineId)))
+    // An incomplete response must never be interpreted as an idle session.
+    require(status.opt("isStreaming") is Boolean && status.optString("sessionId") == session.id)
+    return parseSessionStatusDetail(status)
+}
 
 /** キュー全消去（POST queue/clear）。 */
 suspend fun PiWebClient.chatClearQueue(
@@ -480,7 +486,7 @@ suspend fun PiWebClient.chatRenameSession(
 
 /** セッションをアーカイブ（POST archive）。 */
 suspend fun PiWebClient.chatArchiveSession(session: SessionInfo, machineId: String = defaultMachineId) {
-    postSession(session, "archive", machineId)
+    check(JSONObject(postSession(session, "archive", machineId)).optBoolean("archived")) { "服务器未确认归档" }
 }
 
 /** 子孫ごとアーカイブ（POST archive-tree）。 */
@@ -490,7 +496,7 @@ suspend fun PiWebClient.chatArchiveSessionTree(session: SessionInfo, machineId: 
 
 /** アーカイブから復元（POST restore）。 */
 suspend fun PiWebClient.chatRestoreSession(session: SessionInfo, machineId: String = defaultMachineId) {
-    postSession(session, "restore", machineId)
+    check(JSONObject(postSession(session, "restore", machineId)).optBoolean("restored")) { "服务器未确认恢复" }
 }
 
 /** セッション再読み込み（POST reload）。 */
@@ -528,4 +534,105 @@ suspend fun PiWebClient.chatForkTree(session: SessionInfo, target: SessionTreeTa
     val result = JSONObject(postSession(session, "tree/fork", defaultMachineId, fields))
     if (result.getBoolean("cancelled")) return SessionTreeFork(true, null, null)
     return SessionTreeFork(false, PiWebClient.parseSessionInfo(result.getJSONObject("session")), result.opt("promptDraft") as? String)
+}
+
+// Upstream only deletes archived sessions. Even a 200 response may contain a per-session failure.
+internal suspend fun PiWebClient.deleteArchivedSession(session: SessionInfo) {
+    require(session.archived) { "请先归档会话" }
+    val ref = JSONObject().put("id", session.id).put("cwd", session.cwd)
+    val result = JSONObject(rawRequest("POST", "${machineApiPath(defaultMachineId)}/sessions/bulk/delete-archived",
+        JSONObject().put("sessions", JSONArray().put(ref))))
+    val failures = result.getJSONArray("failures")
+    if (failures.length() > 0) throw PiWebException(failures.getJSONObject(0).optString("error", "删除失败"))
+    val deleted = result.getJSONArray("deletedSessionIds")
+    check(result.optBoolean("deleted") && deleted.length() == 1 && deleted.getString(0) == session.id) {
+        "服务器未确认删除该会话，请刷新列表"
+    }
+}
+
+internal data class SessionNotice(
+    val id: String,
+    val message: String,
+    val severity: String,
+    val order: Long,
+    val truncated: Boolean = false,
+)
+
+internal data class NoticeInbox(
+    val daemon: String,
+    val revision: Long,
+    val notices: List<SessionNotice>,
+    val discarded: Int,
+    val through: Long,
+    val overflow: Long,
+)
+
+private fun parseNotice(raw: JSONObject) = SessionNotice(
+    raw.getString("id"), raw.getString("message"), raw.getString("severity"),
+    raw.getLong("order"), raw.optBoolean("truncated"),
+)
+
+private fun JSONObject.forSession(session: SessionInfo): Boolean {
+    val summary = optJSONObject("summary") ?: return false
+    return summary.optString("sessionId") == session.id && summary.optString("cwd") == session.cwd
+}
+
+private fun parseInbox(root: JSONObject, session: SessionInfo, notices: List<SessionNotice>): NoticeInbox {
+    require(root.forSession(session)) { "通知不属于当前会话" }
+    val summary = root.getJSONObject("summary")
+    val through = root.getJSONObject("dismissThrough")
+    return NoticeInbox(
+        root.getString("daemonInstanceId"), summary.getLong("inboxRevision"),
+        notices.sortedByDescending { it.order }, summary.optInt("discardedCount"),
+        through.getLong("order"), through.getLong("overflowWatermark"),
+    )
+}
+
+/** Missing revisions and daemon replacement require a new snapshot. */
+internal fun NoticeInbox.applyDelta(session: SessionInfo, event: JSONObject): NoticeInbox? {
+    if (!event.forSession(session)) return this
+    if (event.optString("daemonInstanceId") != daemon) return null
+    val summary = event.getJSONObject("summary")
+    val next = summary.getLong("inboxRevision")
+    if (next <= revision) return this
+    if (next != revision + 1) return null
+    val delta = event.getJSONObject("delta")
+    val updated = when (delta.getString("kind")) {
+        "added" -> {
+            val item = parseNotice(delta.getJSONObject("notification"))
+            listOf(item) + notices.filterNot { it.id == item.id || it.id == delta.optString("evictedNotificationId") }
+        }
+        "dismissed" -> {
+            val ids = delta.getJSONArray("notificationIds")
+            val removed = List(ids.length()) { ids.getString(it) }.toSet()
+            notices.filterNot { it.id in removed }
+        }
+        "cleared" -> emptyList()
+        else -> return null
+    }
+    if (updated.size != summary.getInt("retainedCount")) return null
+    return parseInbox(event, session, updated)
+}
+
+internal suspend fun PiWebClient.sessionNotices(
+    session: SessionInfo,
+    dismissFrom: NoticeInbox? = null,
+    notificationId: String? = null,
+): NoticeInbox {
+    val json = if (dismissFrom == null) {
+        rawRequest("GET", sessionQueryPath(session, "notifications", defaultMachineId))
+    } else {
+        val fields = JSONObject().put("daemonInstanceId", dismissFrom.daemon)
+        val action = if (notificationId != null) {
+            fields.put("notificationId", notificationId)
+            "dismiss"
+        } else {
+            fields.put("throughOrder", dismissFrom.through).put("throughOverflowWatermark", dismissFrom.overflow)
+            "dismiss-all"
+        }
+        postSession(session, "notifications/$action", defaultMachineId, fields)
+    }
+    val root = JSONObject(json)
+    val items = root.getJSONArray("notifications")
+    return parseInbox(root, session, List(items.length()) { parseNotice(items.getJSONObject(it)) })
 }

@@ -427,7 +427,7 @@ fun DialogCard(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(dialog.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            SingleTitle(dialog.title)
             dialog.message?.let { Text(it, fontSize = 14.sp) }
             when (dialog.kind) {
                 "select" -> {
@@ -502,7 +502,7 @@ fun SlashCommandHints(
     val matched = commands.filter { it.name.lowercase().startsWith(prefix) }.take(8)
     if (matched.isEmpty()) return
     Card(modifier = modifier.fillMaxWidth()) {
-        Column {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             for (command in matched) {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -512,6 +512,7 @@ fun SlashCommandHints(
                 ) {
                     Text(
                         "/${command.name}",
+                        maxLines = 1,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
@@ -519,6 +520,7 @@ fun SlashCommandHints(
                     command.argumentHint?.let {
                         Text(
                             " $it",
+                            maxLines = 1,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
