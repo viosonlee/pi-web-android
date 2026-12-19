@@ -630,7 +630,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     val ask = raw.optJSONObject("details")?.optJSONObject("ask")
                         ?.let { parseAskRequest(it) }
                     if (ask != null) askRequest = ask
-                    else if (parsed.role == "user") askRequest = null
+                    else if (parsed.role in setOf("user", "assistant", "toolResult") || raw.optString("customType") == "pi-web.ask.answers") askRequest = null
                 }
             }
             // 最終メッセージでストリーミング途中の行を校正する（上流 applyFinalMessage 相当）。
@@ -640,7 +640,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     ?.let { parseAskRequest(it) }
                 if (ask != null) askRequest = ask
                 else if (raw.optString("customType") == "pi-web.ask.answers" ||
-                    raw.optString("role") == "user"
+                    raw.optString("role") in setOf("user", "assistant", "toolResult")
                 ) askRequest = null
             }
             "dialog.opened", "dialog.closed" -> scope.launch {
