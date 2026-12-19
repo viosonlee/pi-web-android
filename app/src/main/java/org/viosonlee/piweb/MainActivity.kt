@@ -101,10 +101,14 @@ private fun normalizeCookie(input: String): String {
 /** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
 private fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
     val compact = baseUrl.replace(Regex("\\s+"), "")
+    val authCompact = authInput.replace(Regex("\\s+"), "")
+    val authOrigin = Regex("https?://[^/?#]+").find(authCompact)?.value
+    // 認証欄に完全な入口リンク（origin+令牌）がある場合、令牌を旧サーバーへ送らないよう
+    // その origin を優先する。
+    if (authOrigin != null && normalizeCookie(authCompact).isNotBlank()) return authOrigin
     val origin = Regex("https?://[^/?#]+").find(compact)?.value
     if (origin != null) return origin
-    val match = Regex("https?://[^/?#]+").find(authInput.replace(Regex("\\s+"), ""))
-    return match?.value ?: compact.trimEnd('/')
+    return authOrigin ?: compact.trimEnd('/')
 }
 
 private fun isValidBaseUrl(url: String): Boolean {
