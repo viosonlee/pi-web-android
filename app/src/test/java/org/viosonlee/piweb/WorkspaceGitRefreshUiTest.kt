@@ -1,5 +1,6 @@
 package org.viosonlee.piweb
 
+import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -7,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.mockwebserver.Dispatcher
@@ -18,6 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.Project
@@ -63,16 +66,24 @@ class WorkspaceGitRefreshUiTest {
             ui.onNodeWithText("fixture.txt").performClick()
             waitText("+snapshot")
             hidden.set(true)
-            ui.waitUntil(6000) { missingStatus.get() > 0 }
+            ui.waitUntil(6000) {
+                // The screen uses Android Main for callbacks and timing; advance that looper,
+                // not the Compose-only clock or wall sleep.
+                shadowOf(Looper.getMainLooper()).idleFor(800, TimeUnit.MILLISECONDS)
+                missingStatus.get() > 0
+            }
             ui.onNodeWithText("+snapshot").assertExists()
             assertEquals(0, diffAfterMissing.get())
 
             ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             val pausedCount = statusCount.get()
-            Thread.sleep(1600)
+            shadowOf(Looper.getMainLooper()).idleFor(1600, TimeUnit.MILLISECONDS)
             assertEquals(pausedCount, statusCount.get())
             ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            ui.waitUntil(6000) { statusCount.get() > pausedCount }
+            ui.waitUntil(6000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                statusCount.get() > pausedCount
+            }
             ui.onNodeWithText("+snapshot").assertExists()
             assertEquals(0, diffAfterMissing.get())
             ui.runOnUiThread { ui.activity.setContent {} }

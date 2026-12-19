@@ -3,6 +3,8 @@ package org.viosonlee.piweb
 import android.content.ClipboardManager
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -36,7 +38,7 @@ class WorkspaceGitUiTest {
         MockWebServer().use { server ->
             val modes = CopyOnWriteArrayList<Boolean>()
             val unstagedDiff = "@@ -18 +17,0 @@\n-working-tree-content\n"
-            val stagedDiff = "@@ -22,0 +23 @@\n+staged-content\n"
+            val stagedDiff = "@@ -22 +23 @@\n-staged-context\n+staged-content\n"
             val route = "/api/paired-plugin-backends/git/projects/p/workspaces/w"
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
@@ -80,7 +82,13 @@ class WorkspaceGitUiTest {
             ui.onNodeWithText("已暂存").performClick()
             await("+staged-content")
             ui.onNodeWithText("23").assertExists()
-            ui.onNodeWithText("22").assertDoesNotExist()
+            ui.onNodeWithText("22").assertExists()
+            ui.waitUntil(7000) {
+                ui.onNodeWithText("+staged-content").fetchSemanticsNode().config
+                    .getOrNull(SemanticsProperties.Text).orEmpty().any { formatted ->
+                        formatted.spanStyles.any { formatted.text.substring(it.start, it.end) == "n" }
+                    }
+            }
             ui.onNodeWithText("-working-tree-content").assertDoesNotExist()
             assertEquals(listOf(false, true), modes.toList())
             ui.runOnUiThread { ui.activity.setContent {} }

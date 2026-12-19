@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -35,6 +36,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -42,8 +45,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
+import org.viosonlee.piweb.api.GitInlineRange
+import org.viosonlee.piweb.api.gitInlineChangedRanges
 import org.viosonlee.piweb.api.GitChangeRow
 import org.viosonlee.piweb.api.GitChangeView
 import org.viosonlee.piweb.api.GitState
@@ -157,8 +164,11 @@ internal fun WorkspaceGitScreen(
                 work = refreshes.next(refreshIntervalMillis)
             }
         }
-        if (owner == null) watch()
-        else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() }
+        // Network callbacks can complete on arbitrary threads; publish snapshots on Android Main.
+        withContext(Dispatchers.Main.immediate) {
+            if (owner == null) watch()
+            else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() }
+        }
     }
 
     val file = selected
@@ -283,6 +293,12 @@ private fun WorkspaceGitDiffScreen(
 @Composable
 private fun GitDiffText(diff: WorkspaceGitDiff) {
     val preview = remember(diff) { unifiedGitPreview(diff.text, diff.truncated) }
+    var marks by remember(preview) { mutableStateOf<Map<Int, List<GitInlineRange>>>(emptyMap()) }
+    LaunchedEffect(preview) {
+        withContext(Dispatchers.Main.immediate) {
+            marks = withContext(Dispatchers.Default) { gitInlineChangedRanges(preview.lines) }
+        }
+    }
     if (preview.truncated) Text("差异过长，仅显示部分内容。")
     if (diff.text.isEmpty()) {
         Text("此处没有差异。")
@@ -306,7 +322,7 @@ private fun GitDiffText(diff: WorkspaceGitDiff) {
     val colors = MaterialTheme.colorScheme
     SelectionContainer {
         LazyColumn(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
-            items(preview.lines) { line ->
+            itemsIndexed(preview.lines) { index, line ->
                 val color = when (line.kind) {
                     UnifiedGitLineKind.ADD -> colors.primary
                     UnifiedGitLineKind.REMOVE -> colors.error
@@ -323,7 +339,17 @@ private fun GitDiffText(diff: WorkspaceGitDiff) {
                                 style = style, textAlign = TextAlign.End, softWrap = false)
                         }
                     }
-                    Text(line.text, modifier = Modifier.padding(start = 8.dp), color = color,
+                    val ranges = marks[index].orEmpty()
+                    val emphasized = remember(line.text, ranges, color, colors.onSurface) {
+                        buildAnnotatedString {
+                            append(line.text)
+                            ranges.forEach { range ->
+                                addStyle(SpanStyle(background = color.copy(alpha = 0.34f), color = colors.onSurface),
+                                    range.start, range.endExclusive)
+                            }
+                        }
+                    }
+                    Text(emphasized, modifier = Modifier.padding(start = 8.dp), color = color,
                         fontFamily = FontFamily.Monospace, style = style, softWrap = false)
                 }
             }
