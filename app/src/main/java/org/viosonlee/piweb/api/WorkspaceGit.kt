@@ -1,7 +1,14 @@
 package org.viosonlee.piweb.api
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
@@ -72,7 +79,7 @@ internal class WorkspaceGitApi(
 
     private suspend fun request(operation: String, input: Any): JSONObject {
         // Resolve again on explicit refresh so a restarted/updated plugin cannot pin an old revision.
-        val manifest = JSONObject(client.rawBytes("${prefix}pi-web-plugins/manifest.json", MAX_RESPONSE).decodeToString())
+        val manifest = requestJson(client.newScopedReadCall("${prefix}pi-web-plugins/manifest.json", "GET"))
         val plugins = manifest.getJSONArray("plugins")
         val revision = (0 until plugins.length()).mapNotNull(plugins::optJSONObject)
             .singleOrNull { it.opt("id") == "git" && it.optInt("pairedRequestVersion") == 1 }
@@ -80,14 +87,29 @@ internal class WorkspaceGitApi(
             ?: throw PiWebException("所选机器未启用支持后端请求的 Git 插件")
         val body = JSONObject().put("revision", revision).put("input", input)
             .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        return withContext(Dispatchers.IO) {
-            client.newAuthenticatedCall("$route/$operation", "POST", body).execute().use { response ->
-                if (!response.isSuccessful) throw PiWebException("Git 请求失败（HTTP ${response.code}）")
-                val data = response.peekBody(MAX_RESPONSE + 1).bytes()
-                if (data.size > MAX_RESPONSE) throw PiWebException("Git 响应过大，请在原版 Web 面板中查看")
-                JSONObject(data.decodeToString())
+        currentCoroutineContext().ensureActive()
+        return requestJson(client.newScopedReadCall("$route/$operation", "POST", body))
+    }
+
+    private suspend fun requestJson(call: Call): JSONObject = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(PiWebException("连接 Git 后端失败"))
             }
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                val result = runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw PiWebException("Git 请求失败（HTTP ${it.code}）")
+                        val data = it.peekBody(MAX_RESPONSE + 1).bytes()
+                        if (data.size > MAX_RESPONSE) throw PiWebException("Git 响应过大，请在原版 Web 面板中查看")
+                        JSONObject(data.decodeToString())
+                    }
+                }
+                if (continuation.isActive) result.fold(continuation::resume, continuation::resumeWithException)
+            }
+        })
     }
 
     private companion object { const val MAX_RESPONSE = 4L * 1024 * 1024 }

@@ -25,8 +25,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,12 +32,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import org.viosonlee.piweb.api.GitChangeRow
 import org.viosonlee.piweb.api.GitChangeView
 import org.viosonlee.piweb.api.GitState
@@ -56,11 +60,20 @@ import org.viosonlee.piweb.api.buildGitChangeHierarchy
 import org.viosonlee.piweb.api.unifiedGitPreview
 
 @Composable
-internal fun WorkspaceGitScreen(client: PiWebClient, project: Project, workspace: Workspace, onBack: () -> Unit) {
+internal fun WorkspaceGitScreen(
+    client: PiWebClient, project: Project, workspace: Workspace,
+    refreshIntervalMillis: Long = 8_000L, onBack: () -> Unit,
+) {
     val api = remember(client, project.id, workspace.id) { WorkspaceGitApi(client, project.id, workspace.id) }
     var status by remember(api) { mutableStateOf<WorkspaceGitStatus?>(null) }
     var selected by remember(api) { mutableStateOf<WorkspaceGitFile?>(null) }
-    var generation by remember(api) { mutableIntStateOf(0) }
+    var statusEpoch by remember(api) { mutableStateOf(0L) }
+    var diffEpoch by remember(api) { mutableStateOf(0L) }
+    var staged by remember(api) { mutableStateOf(false) }
+    var diff by remember(api) { mutableStateOf<WorkspaceGitDiff?>(null) }
+    var diffError by remember(api) { mutableStateOf<String?>(null) }
+    val refreshes = remember(api) { GitRefreshQueue() }
+    val owner = LocalView.current.findViewTreeLifecycleOwner()
     var loading by remember(api) { mutableStateOf(true) }
     var error by remember(api) { mutableStateOf<String?>(null) }
     var view by remember { mutableStateOf(GitChangeView.LIST) }
@@ -73,35 +86,98 @@ internal fun WorkspaceGitScreen(client: PiWebClient, project: Project, workspace
         }
     }
 
-    LaunchedEffect(api, generation) {
-        val requestGeneration = generation
+    fun requestStatus() {
+        statusEpoch++
         loading = true
-        error = null
-        try {
-            status = api.status()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = (e as? PiWebException)?.message ?: "无法读取工作区的 Git 状态"
-        } finally {
-            if (generation == requestGeneration) loading = false
+        refreshes.requestStatus()
+    }
+
+    fun requestDiff(clear: Boolean) {
+        diffEpoch++
+        if (clear) diff = null
+        diffError = null
+        refreshes.requestDiff()
+    }
+
+    fun closeDiff() {
+        diffEpoch++
+        selected = null
+        diff = null
+        diffError = null
+    }
+
+    LaunchedEffect(api, owner, refreshIntervalMillis) {
+        suspend fun watch() {
+            var work = refreshes.onVisible()
+            while (true) {
+                val request = work
+                val statusTicket = statusEpoch
+                val diffTicket = diffEpoch
+                val file = selected
+                val mode = staged
+                var loadedStatus = false
+                if (request.status) {
+                    if (status == null) loading = true
+                    try {
+                        val next = api.status()
+                        coroutineContext.ensureActive()
+                        if (statusEpoch == statusTicket) {
+                            status = next
+                            error = null
+                            loadedStatus = true
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        coroutineContext.ensureActive()
+                        if (statusEpoch == statusTicket) error =
+                            (e as? PiWebException)?.message ?: "无法读取工作区的 Git 状态"
+                    } finally {
+                        if (statusEpoch == statusTicket) loading = false
+                    }
+                }
+                val refreshVisibleDiff = request.automatic && loadedStatus && !refreshes.hasManualWork &&
+                    status?.files?.any { it.path == file?.path } == true
+                if (file != null && diffTicket == diffEpoch && (request.diff || refreshVisibleDiff)) {
+                    try {
+                        val next = api.diff(file, mode)
+                        coroutineContext.ensureActive()
+                        if (diffTicket == diffEpoch) {
+                            diff = next
+                            diffError = null
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        coroutineContext.ensureActive()
+                        if (diffTicket == diffEpoch) diffError =
+                            (e as? PiWebException)?.message ?: "无法读取此文件的 Git 差异"
+                    }
+                }
+                work = refreshes.next(refreshIntervalMillis)
+            }
         }
+        if (owner == null) watch()
+        else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() }
     }
 
     val file = selected
     if (file != null) {
-        BackHandler { selected = null }
-        key(api, file) { WorkspaceGitDiffScreen(api, file) { selected = null } }
+        BackHandler { closeDiff() }
+        WorkspaceGitDiffScreen(file, staged, diff, diffError, ::closeDiff, { requestDiff(false) }) { next ->
+            staged = next
+            requestDiff(true)
+        }
         return
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        MobileHeader("Git", workspace.path, onBack) { ReloadButton(!loading) { generation++ } }
+        MobileHeader("Git", workspace.path, onBack) { ReloadButton(!loading, reload = ::requestStatus) }
         val summary = status
         if (loading) Text("正在读取 Git 状态…")
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { generation++ }) { Text("重试 Git 状态") }
+            TextButton(onClick = ::requestStatus) { Text("重试 Git 状态") }
         }
         if (summary == null) return@Column
         if (!summary.isRepository) {
@@ -150,8 +226,10 @@ internal fun WorkspaceGitScreen(client: PiWebClient, project: Project, workspace
                             if (row.submodule) Text("子模块", style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                    is GitChangeRow.File -> GitChangeFileRow(row, inset, !loading && error == null) {
+                    is GitChangeRow.File -> GitChangeFileRow(row, inset, !loading) {
                         selected = row.change
+                        staged = row.change.workingTree == GitState.UNMODIFIED && row.change.index != GitState.UNMODIFIED
+                        requestDiff(true)
                     }
                 }
                 HorizontalDivider()
@@ -183,37 +261,22 @@ private fun GitChangeFileRow(
 }
 
 @Composable
-private fun WorkspaceGitDiffScreen(api: WorkspaceGitApi, file: WorkspaceGitFile, onBack: () -> Unit) {
-    var staged by remember { mutableStateOf(file.workingTree == GitState.UNMODIFIED && file.index != GitState.UNMODIFIED) }
-    var refresh by remember { mutableIntStateOf(0) }
+private fun WorkspaceGitDiffScreen(
+    file: WorkspaceGitFile, staged: Boolean, diff: WorkspaceGitDiff?, error: String?,
+    onBack: () -> Unit, onReload: () -> Unit, onMode: (Boolean) -> Unit,
+) {
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        MobileHeader("Git 差异", file.path, onBack) { ReloadButton { refresh++ } }
+        MobileHeader("Git 差异", file.path, onBack) { ReloadButton(reload = onReload) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { staged = false }, enabled = staged) { Text("未暂存") }
-            TextButton(onClick = { staged = true }, enabled = !staged) { Text("已暂存") }
+            TextButton(onClick = { onMode(false) }, enabled = staged) { Text("未暂存") }
+            TextButton(onClick = { onMode(true) }, enabled = !staged) { Text("已暂存") }
         }
-        key(staged, refresh) {
-            var diff by remember { mutableStateOf<WorkspaceGitDiff?>(null) }
-            var error by remember { mutableStateOf<String?>(null) }
-            LaunchedEffect(api, file, staged) {
-                try {
-                    diff = api.diff(file, staged)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    error = (e as? PiWebException)?.message ?: "无法读取此文件的 Git 差异"
-                }
-            }
-            val result = diff
-            when {
-                error != null -> {
-                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { refresh++ }) { Text("重试 Git 差异") }
-                }
-                result == null -> Text("正在读取 Git 差异…")
-                else -> GitDiffText(result)
-            }
+        if (error != null) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onReload) { Text("重试 Git 差异") }
         }
+        if (diff != null) GitDiffText(diff)
+        else if (error == null) Text("正在读取 Git 差异…")
     }
 }
 

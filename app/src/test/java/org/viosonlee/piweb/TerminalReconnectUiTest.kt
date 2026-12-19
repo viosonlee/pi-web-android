@@ -154,11 +154,13 @@ class TerminalReconnectUiTest {
             assertEquals("copy-frozen", clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
             ui.onNodeWithText("刷新快照").performClick()
             waitText("copy-frozen-live")
+            assertNull(replies.poll(200, TimeUnit.MILLISECONDS))
             ui.onNodeWithText("完成复制").performClick()
             waitText("选择复制")
             waitText("copy-frozen-live")
             socket.send(output("\u001b[6n"))
-            assertTrue(checkNotNull(replies.poll(2, TimeUnit.SECONDS)).endsWith("R"))
+            ui.waitUntil(6000) { replies.peek() != null }
+            assertTrue(checkNotNull(replies.poll()).endsWith("R"))
             dispose()
         }
     }

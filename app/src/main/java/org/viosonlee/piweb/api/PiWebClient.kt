@@ -55,6 +55,11 @@ class PiWebClient private constructor(
     internal fun newAuthenticatedCall(path: String, method: String, body: RequestBody): Call =
         http.newCall(requestBuilder(path).method(method, body).build())
 
+    internal fun newScopedReadCall(path: String, method: String, body: RequestBody? = null): Call =
+        http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            .newCall(requestBuilder(path).method(method, body).build())
+            .also { it.timeout().timeout(15, java.util.concurrent.TimeUnit.SECONDS) }
+
     internal fun newWorkspaceDownloadCall(path: String): Call =
         http.newBuilder().followRedirects(false).followSslRedirects(false).build()
             .newCall(requestBuilder(path).get().header("Accept-Encoding", "identity").build())
