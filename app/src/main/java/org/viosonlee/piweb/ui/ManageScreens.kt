@@ -103,7 +103,8 @@ fun ManageScreen(client: PiWebClient, onBack: () -> Unit) {
     var page by remember { mutableStateOf(ManagePage.MENU) }
     when (page) {
         ManagePage.MENU -> Column(
-            modifier = Modifier.fillMaxSize().padding(16.dp),
+            modifier = Modifier.fillMaxSize().padding(16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1014,8 +1015,9 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
         if (activeFlow != null && activeFlow.status == "running") {
             while (true) {
                 delay(2000)
-                val next = runCatching { client.oauthFlow(activeFlow.flowId) }.getOrNull()
-                    ?: break
+                val next = runCatching { client.oauthFlow(activeFlow.flowId) }
+                    .onFailure { error = it.message }
+                    .getOrNull() ?: continue
                 flow = next
                 if (next.status != "running") {
                     reload++
