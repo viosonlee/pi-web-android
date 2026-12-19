@@ -205,6 +205,7 @@ private fun PiWebApp(context: Context) {
             client = client,
             session = current.session,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
+            onSwitchSession = { screen = Screen.Chat(it, current.project, current.workspace) },
         )
     }
 }
@@ -542,7 +543,7 @@ private fun SessionsScreen(
 }
 
 @Composable
-private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> Unit) {
+private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> Unit, onSwitchSession: (SessionInfo) -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val messages = remember { mutableStateListOf<ChatMessage>() }
     var status by remember { mutableStateOf(SessionStatus(false, false, null, null)) }
@@ -877,6 +878,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                             ?.let { error = it }
                                         result.promptDraft?.takeIf { it.isNotBlank() }
                                             ?.let { draft = it }
+                                        result.session?.let { onSwitchSession(it) }
                                     }.onFailure { error = it.message }
                                 }
                             }) { Text(option.label) }
@@ -969,6 +971,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                         commandSelect = result
                                     }
                                     result.promptDraft?.takeIf { it.isNotBlank() }?.let { draft = it }
+                                    result.session?.let { onSwitchSession(it) }
                                 }
                                 sentAttachment == null -> client.prompt(session, text)
                                 sentAttachment.isInlineImage -> client.prompt(

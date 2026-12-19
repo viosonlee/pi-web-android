@@ -39,6 +39,7 @@ data class CommandResultInfo(
     val title: String?,
     val options: List<CommandOptionInfo>,
     val promptDraft: String?,
+    val session: SessionInfo? = null,
     val raw: JSONObject,
 )
 
@@ -248,6 +249,18 @@ private fun parseCommandResult(o: JSONObject): CommandResultInfo {
             )
         },
         promptDraft = o.optString("promptDraft").ifBlank { null },
+        session = o.optJSONObject("session")?.let { s ->
+            SessionInfo(
+                id = s.optString("id"),
+                cwd = s.optString("cwd"),
+                name = s.optString("name").ifBlank { null },
+                created = s.optString("created"),
+                modified = s.optString("modified"),
+                messageCount = s.optInt("messageCount"),
+                firstMessage = s.optString("firstMessage"),
+                archived = s.optBoolean("archived"),
+            ).takeIf { it.id.isNotBlank() }
+        },
         raw = o,
     )
 }
