@@ -103,7 +103,7 @@ fun TerminalScreen(
                         },
                         onExit = { code ->
                             scope.launch {
-                                status = "已结束" + (code?.let { " (exit $it)" } ?: "")
+                                status = "已结束" + (code?.let { " (exit $it)" } ?: ""); connectionReady = false; connection = null
                                 refreshList()
                             }
                         },
