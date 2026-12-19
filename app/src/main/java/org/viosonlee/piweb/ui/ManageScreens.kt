@@ -1110,7 +1110,7 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                                         value,
                                                     )
                                                 }.onSuccess { flow = it }
-                                                    .onFailure { error = it.message }
+                                                    .onFailure { error = it.message; if (promptText.isEmpty()) promptText = value }
                                             }
                                         },
                                     ) { Text("发送") }
