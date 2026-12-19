@@ -156,15 +156,16 @@ class TerminalConnection internal constructor(
 
     val isReady: Boolean get() = ready && !closed
 
-    fun sendInput(data: String) {
-        if (data.isEmpty()) return
+    fun sendInput(data: String): Boolean {
+        if (data.isEmpty() || closed) return false
         // チャネル上限 64KiB/フレームのため分割する（上流 terminalInputFrames 相当）。
         var rest = data
         while (rest.isNotEmpty()) {
             val chunk = rest.take(16_384)
             rest = rest.drop(16_384)
-            sendData(JSONObject().put("type", "input").put("data", chunk))
+            if (!sendData(JSONObject().put("type", "input").put("data", chunk))) return false
         }
+        return true
     }
 
     fun sendResize(cols: Int, rows: Int) {
@@ -177,16 +178,16 @@ class TerminalConnection internal constructor(
         socket?.close(1000, "client close")
     }
 
-    private fun sendData(data: JSONObject) {
-        if (closed) return
+    private fun sendData(data: JSONObject): Boolean {
+        if (closed) return false
         val frame = JSONObject().put("version", 1).put("kind", "data").put("data", data).toString()
         synchronized(pending) {
             if (!ready) {
                 pending += frame
-                return
+                return true
             }
         }
-        socket?.send(frame)
+        return socket?.send(frame) == true
     }
 
     internal fun handleMessage(text: String) {

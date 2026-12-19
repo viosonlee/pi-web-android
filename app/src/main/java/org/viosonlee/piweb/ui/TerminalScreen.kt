@@ -107,7 +107,7 @@ fun TerminalScreen(
                         },
                         onError = { message -> scope.launch { error = message } },
                         onClosed = { reason ->
-                            scope.launch { status = "连接断开：$reason" }
+                            scope.launch { status = "连接断开：$reason"; connection = null }
                         },
                     )
                 }.onSuccess {
@@ -246,8 +246,8 @@ fun TerminalScreen(
             Button(
                 enabled = connection != null,
                 onClick = {
-                    connection?.sendInput(draft + "\r")
-                    draft = ""
+                    if (connection?.sendInput(draft + "\r") == true) draft = ""
+                    else error = "终端未连接，命令未发送"
                 },
             ) { Text("发送") }
         }

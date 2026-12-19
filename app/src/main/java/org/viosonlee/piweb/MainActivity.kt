@@ -166,6 +166,10 @@ private fun PiWebApp(context: Context) {
             onDelete = { target ->
                 savedProfiles = savedProfiles.filter { it.baseUrl != target.baseUrl }
                 persistProfiles(prefs, savedProfiles)
+                if (target.baseUrl == profile.baseUrl) {
+                    profile = ServerProfile("", "", "")
+                    prefs.edit().remove("name").remove("baseUrl").remove("cookie").apply()
+                }
             },
             onSave = { saved ->
                 authError = null
@@ -947,11 +951,12 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(onClick = { pickAttachment.launch("*/*") }) { Text("附件") }
+            OutlinedButton(onClick = { pickAttachment.launch("*/*") }, enabled = !sending) { Text("附件") }
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
                 label = { Text("消息") },
+                enabled = !sending,
                 modifier = Modifier.weight(1f),
                 maxLines = 6,
             )
@@ -1018,8 +1023,8 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                             } else {
                                 "发送结果不确定：$message。重发前请先确认历史"
                             }
-                            draft = text
-                            attachment = sentAttachment
+                            if (draft.isBlank()) draft = text
+                            if (attachment == null) attachment = sentAttachment
                         }
                         sending = false
                     }
