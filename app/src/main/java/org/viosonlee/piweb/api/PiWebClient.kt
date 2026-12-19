@@ -50,6 +50,10 @@ class PiWebClient private constructor(
     internal fun newAuthenticatedCall(path: String, method: String, body: RequestBody): Call =
         http.newCall(requestBuilder(path).method(method, body).build())
 
+    internal fun newWorkspaceDownloadCall(path: String): Call =
+        http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            .newCall(requestBuilder(path).get().header("Accept-Encoding", "identity").build())
+
     /** Raw authenticated request for feature modules; path is relative to the base URL. */
     suspend fun rawRequest(
         method: String,

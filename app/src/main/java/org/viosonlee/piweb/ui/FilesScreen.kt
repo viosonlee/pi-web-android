@@ -176,6 +176,9 @@ fun FilesScreen(
     val upload = key(client, project.id, workspace.id) {
         workspaceUploadControl(client, project.id, workspace.id) { reloadKey++ }
     }
+    val download = key(client, project.id, workspace.id) {
+        workspaceDownloadControl(client, project.id, workspace.id)
+    }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(project.name, "/$currentPath", ::back) {
             ReloadButton { abandonOpen(); reloadKey++ }
@@ -204,6 +207,7 @@ fun FilesScreen(
             }
         }
         upload.notice?.let { Text(it, fontSize = 13.sp) }
+        download.notice?.let { Text(it, fontSize = 13.sp) }
         error?.let {
             Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
@@ -255,6 +259,10 @@ fun FilesScreen(
                                 ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, scroll = false)
                             }
                             MoreActions("文件操作") { close ->
+                                if (!entry.isDirectory) DropdownMenuItem(
+                                    text = { Text("下载到设备") }, enabled = download.enabled,
+                                    onClick = { close(); abandonOpen(); download.start(entry) },
+                                )
                                 DropdownMenuItem(text = { Text("重命名") }, onClick = { close(); dialog = FileDialog.Rename(entry) })
                                 DropdownMenuItem(text = { Text("删除") }, onClick = { close(); dialog = FileDialog.Delete(entry) })
                             }
