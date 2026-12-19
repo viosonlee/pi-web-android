@@ -1,6 +1,9 @@
 package org.viosonlee.piweb.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,9 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -25,19 +30,25 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.viosonlee.piweb.api.GitState
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.PiWebException
 import org.viosonlee.piweb.api.Project
+import org.viosonlee.piweb.api.UnifiedGitLineKind
 import org.viosonlee.piweb.api.Workspace
 import org.viosonlee.piweb.api.WorkspaceGitApi
 import org.viosonlee.piweb.api.WorkspaceGitDiff
 import org.viosonlee.piweb.api.WorkspaceGitFile
 import org.viosonlee.piweb.api.WorkspaceGitStatus
+import org.viosonlee.piweb.api.unifiedGitPreview
 
 @Composable
 internal fun WorkspaceGitScreen(client: PiWebClient, project: Project, workspace: Workspace, onBack: () -> Unit) {
@@ -145,34 +156,57 @@ private fun WorkspaceGitDiffScreen(api: WorkspaceGitApi, file: WorkspaceGitFile,
 
 @Composable
 private fun GitDiffText(diff: WorkspaceGitDiff) {
-    val maxLines = 15_000
-    val lines = remember(diff) { diff.text.lineSequence().take(maxLines + 1).toList() }
-    val maxLineLength = 4_000
-    if (diff.truncated || lines.size > maxLines || lines.any { it.length > maxLineLength }) {
-        Text("差异过长，仅显示部分内容。")
-    }
+    val preview = remember(diff) { unifiedGitPreview(diff.text, diff.truncated) }
+    if (preview.truncated) Text("差异过长，仅显示部分内容。")
     if (diff.text.isEmpty()) {
         Text("此处没有差异。")
         return
     }
+    val context = LocalContext.current
+    if (diff.text.length <= MAX_GIT_CLIPBOARD_CHARS) {
+        TextButton(onClick = {
+            // サーバーが返した原文を改変せずにコピー。行番号や表示上限を混ぜない。
+            context.getSystemService(ClipboardManager::class.java)
+                ?.setPrimaryClip(ClipData.newPlainText("Git 差异", diff.text))
+        }) { Text(if (diff.truncated) "复制已返回差异" else "复制差异正文") }
+    } else {
+        Text("差异太大，不能一次复制，可长按正文分段复制。", style = MaterialTheme.typography.bodySmall)
+    }
+    Text("左：旧行号 · 右：新行号", style = MaterialTheme.typography.bodySmall)
     val horizontal = rememberScrollState()
+    val style = MaterialTheme.typography.bodySmall
+    val digitWidth = with(LocalDensity.current) { style.fontSize.toDp() }
+    val gutterWidth = digitWidth * (preview.lineNumberDigits + 1)
+    val colors = MaterialTheme.colorScheme
     SelectionContainer {
         LazyColumn(Modifier.fillMaxSize().horizontalScroll(horizontal)) {
-            items(lines.take(maxLines)) { line ->
-                val colors = MaterialTheme.colorScheme
-                val color = when {
-                    !line.startsWith("+++") && line.startsWith('+') -> colors.primary
-                    !line.startsWith("---") && line.startsWith('-') -> colors.error
-                    line.startsWith("@@") -> colors.secondary
-                    else -> colors.onSurface
+            items(preview.lines) { line ->
+                val color = when (line.kind) {
+                    UnifiedGitLineKind.ADD -> colors.primary
+                    UnifiedGitLineKind.REMOVE -> colors.error
+                    UnifiedGitLineKind.HUNK -> colors.secondary
+                    UnifiedGitLineKind.META, UnifiedGitLineKind.MARKER -> colors.onSurfaceVariant
+                    UnifiedGitLineKind.CONTEXT -> colors.onSurface
                 }
-                Text(if (line.length <= maxLineLength) line else line.take(maxLineLength) + "…",
-                    color = color, fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall, softWrap = false)
+                Row(verticalAlignment = Alignment.Top) {
+                    DisableSelection {
+                        for (number in listOf(line.oldNumber, line.newNumber)) {
+                            Text(number?.toString().orEmpty(), modifier = Modifier.width(gutterWidth)
+                                .background(colors.surfaceVariant).padding(end = 4.dp),
+                                color = colors.onSurfaceVariant, fontFamily = FontFamily.Monospace,
+                                style = style, textAlign = TextAlign.End, softWrap = false)
+                        }
+                    }
+                    Text(line.text, modifier = Modifier.padding(start = 8.dp), color = color,
+                        fontFamily = FontFamily.Monospace, style = style, softWrap = false)
+                }
             }
         }
     }
 }
+
+// Android のクリップボードは Binder に載るため、UTF-16 の転送量に余裕を残す。
+private const val MAX_GIT_CLIPBOARD_CHARS = 192 * 1024
 
 private fun GitState.label(): String = when (this) {
     GitState.UNMODIFIED -> "无"

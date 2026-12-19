@@ -1,5 +1,6 @@
 package org.viosonlee.piweb
 
+import android.content.ClipboardManager
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -33,6 +34,8 @@ class WorkspaceGitUiTest {
     @Test fun showsBothDiffModesForTheSelectedFileWithoutAWriteOperation() {
         MockWebServer().use { server ->
             val modes = CopyOnWriteArrayList<Boolean>()
+            val unstagedDiff = "@@ -18 +17,0 @@\n-working-tree-content\n"
+            val stagedDiff = "@@ -22,0 +23 @@\n+staged-content\n"
             val route = "/api/paired-plugin-backends/git/projects/p/workspaces/w"
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
@@ -45,9 +48,10 @@ class WorkspaceGitUiTest {
                         check(input.getString("path") == "dir/changed.txt")
                         val staged = input.getBoolean("staged")
                         modes.add(staged)
-                        val change = if (staged) "+staged-content" else "-working-tree-content"
+                        val change = if (staged) stagedDiff else unstagedDiff
                         MockResponse().setBody(
-                            """{"path":"dir/changed.txt","staged":$staged,"hash":"d","diff":"$change","truncated":false}""")
+                            JSONObject().put("path", "dir/changed.txt").put("staged", staged)
+                                .put("hash", "d").put("diff", change).put("truncated", false).toString())
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -65,8 +69,17 @@ class WorkspaceGitUiTest {
             ui.onNodeWithText("分支：main").assertExists()
             ui.onNodeWithText("dir/changed.txt").performClick()
             await("-working-tree-content")
+            ui.onNodeWithText("18").assertExists()
+            ui.onNodeWithText("17").assertDoesNotExist()
+            ui.onNodeWithText("复制差异正文").performClick()
+            ui.runOnUiThread {
+                val clipboard = ui.activity.getSystemService(ClipboardManager::class.java)
+                assertEquals(unstagedDiff, clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
+            }
             ui.onNodeWithText("已暂存").performClick()
             await("+staged-content")
+            ui.onNodeWithText("23").assertExists()
+            ui.onNodeWithText("22").assertDoesNotExist()
             ui.onNodeWithText("-working-tree-content").assertDoesNotExist()
             assertEquals(listOf(false, true), modes.toList())
             ui.runOnUiThread { ui.activity.setContent {} }
