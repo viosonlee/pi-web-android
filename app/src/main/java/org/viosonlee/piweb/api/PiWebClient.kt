@@ -6,7 +6,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -23,26 +22,16 @@ import java.util.concurrent.TimeUnit
  * and src/shared/apiTypes.ts. All paths are machine-scoped:
  * api/machines/{machineId}/... with machineId "local" for the gateway itself.
  */
-class PiWebClient(private val profile: ServerProfile) {
+class PiWebClient private constructor(
+    private val profile: ServerProfile,
+    val defaultMachineId: String,
+    private val http: OkHttpClient,
+) {
+    constructor(profile: ServerProfile) : this(profile, LOCAL_MACHINE_ID, buildHttp(profile))
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        // 跨主机重定向不得携带认证 Cookie：逐跳校验 origin。
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .addNetworkInterceptor { chain ->
-            val request = chain.request()
-            val baseHost = okhttp3.HttpUrl.Companion.run {
-                profile.baseUrl.toHttpUrlOrNull()?.host
-            }
-            val cleaned = if (baseHost == null || request.url.host != baseHost) {
-                request.newBuilder().removeHeader("Cookie").build()
-            } else request
-            chain.proceed(cleaned)
-        }
-        .build()
+    /** リモートマシンも同じゲートウェイと接続プール、Cookie を使う。 */
+    fun forMachine(machineId: String): PiWebClient =
+        if (machineId == defaultMachineId) this else PiWebClient(profile, machineId, http)
 
     private val base: String = profile.baseUrl.trimEnd('/')
 
@@ -112,6 +101,12 @@ class PiWebClient(private val profile: ServerProfile) {
 
     fun cookieHeader(): String = profile.cookie
 
+    suspend fun sessionImage(
+        session: SessionInfo,
+        media: SessionImage.Reference,
+        machineId: String = defaultMachineId,
+    ): ByteArray = rawBytes(sessionImagePath(session, media, machineId), MAX_SESSION_IMAGE_BYTES)
+
     fun newWebSocket(
         path: String,
         onMessage: (String) -> Unit,
@@ -162,16 +157,16 @@ class PiWebClient(private val profile: ServerProfile) {
         )
     }
 
-    suspend fun projects(machineId: String = "local"): List<Project> {
-        val array = JSONArray(getJson("api/machines/$machineId/projects"))
+    suspend fun projects(machineId: String = defaultMachineId): List<Project> {
+        val array = JSONArray(getJson("${machineApiPath(machineId)}/projects"))
         return List(array.length()) { i ->
             val o = array.getJSONObject(i)
             Project(o.getString("id"), o.optString("name"), o.optString("path"))
         }
     }
 
-    suspend fun workspaces(projectId: String, machineId: String = "local"): List<Workspace> {
-        val root = JSONObject(getJson("api/machines/$machineId/projects/${enc(projectId)}/workspaces"))
+    suspend fun workspaces(projectId: String, machineId: String = defaultMachineId): List<Workspace> {
+        val root = JSONObject(getJson("${machineProjectPath(machineId, projectId)}/workspaces"))
         val array = root.optJSONArray("workspaces") ?: JSONArray()
         return List(array.length()) { i ->
             val o = array.getJSONObject(i)
@@ -185,23 +180,23 @@ class PiWebClient(private val profile: ServerProfile) {
         }
     }
 
-    suspend fun sessions(cwd: String, machineId: String = "local"): List<SessionInfo> {
-        val array = JSONArray(getJson("api/machines/$machineId/sessions?cwd=${enc(cwd)}"))
+    suspend fun sessions(cwd: String, machineId: String = defaultMachineId): List<SessionInfo> {
+        val array = JSONArray(getJson("${machineApiPath(machineId)}/sessions?cwd=${enc(cwd)}"))
         return List(array.length()) { i -> parseSessionInfo(array.getJSONObject(i)) }
             .sortedByDescending { it.modified }
     }
 
-    suspend fun startSession(cwd: String, machineId: String = "local"): SessionInfo {
+    suspend fun startSession(cwd: String, machineId: String = defaultMachineId): SessionInfo {
         val body = JSONObject().put("cwd", cwd)
-        return parseSessionInfo(JSONObject(postJson("api/machines/$machineId/sessions", body)))
+        return parseSessionInfo(JSONObject(postJson("${machineApiPath(machineId)}/sessions", body)))
     }
 
     suspend fun transcriptSnapshot(
         session: SessionInfo,
         limit: Int = 100,
-        machineId: String = "local",
+        machineId: String = defaultMachineId,
     ): TranscriptSnapshot {
-        val path = "api/machines/$machineId/sessions/${enc(session.id)}/transcript-snapshot" +
+        val path = "${machineSessionPath(machineId, session.id)}/transcript-snapshot" +
             "?cwd=${enc(session.cwd)}&limit=$limit&media=reference"
         val root = JSONObject(getJson(path))
         val page = root.getJSONObject("page")
@@ -210,32 +205,25 @@ class PiWebClient(private val profile: ServerProfile) {
             parseMessage(messagesArray.optJSONObject(i) ?: JSONObject())
         }
         val partial = root.optJSONObject("partial")?.let { parseMessage(it) }
-        // 仅当 ask 位于转录末尾才视为当前待答，历史 ask 不自动恢复。
-        var ask: AskRequestInfo? = null
-        if (messagesArray.length() > 0) {
-            val last = messagesArray.optJSONObject(messagesArray.length() - 1)
-            val details = last?.optJSONObject("details")
-            details?.optJSONObject("ask")?.let { ask = parseAskRequest(it) }
-        }
         return TranscriptSnapshot(
             messages = messages,
             total = page.optInt("total", messages.size),
             status = parseStatus(root.optJSONObject("status")),
             seq = root.optLong("seq", 0),
             partial = partial,
-            ask = ask,
+            ask = pendingTranscriptAsk(messagesArray),
         )
     }
 
     suspend fun prompt(
         session: SessionInfo,
         text: String,
-        machineId: String = "local",
+        machineId: String = defaultMachineId,
         attachments: org.json.JSONArray? = null,
     ) {
         val body = JSONObject().put("cwd", session.cwd).put("text", text)
         if (attachments != null && attachments.length() > 0) body.put("attachments", attachments)
-        postJson("api/machines/$machineId/sessions/${enc(session.id)}/prompt", body)
+        postJson("${machineSessionPath(machineId, session.id)}/prompt", body)
     }
 
     /**
@@ -245,11 +233,11 @@ class PiWebClient(private val profile: ServerProfile) {
     suspend fun saveAttachments(
         session: SessionInfo,
         attachments: JSONArray,
-        machineId: String = "local",
+        machineId: String = defaultMachineId,
     ): List<SavedAttachment> {
         val body = JSONObject().put("cwd", session.cwd).put("attachments", attachments)
         val root = JSONObject(
-            postJson("api/machines/$machineId/sessions/${enc(session.id)}/attachments", body),
+            postJson("${machineSessionPath(machineId, session.id)}/attachments", body),
         )
         val array = root.optJSONArray("attachments") ?: JSONArray()
         return List(array.length()) { i ->
@@ -258,9 +246,9 @@ class PiWebClient(private val profile: ServerProfile) {
         }
     }
 
-    suspend fun abort(session: SessionInfo, machineId: String = "local") {
+    suspend fun abort(session: SessionInfo, machineId: String = defaultMachineId) {
         val body = JSONObject().put("cwd", session.cwd)
-        postJson("api/machines/$machineId/sessions/${enc(session.id)}/abort", body)
+        postJson("${machineSessionPath(machineId, session.id)}/abort", body)
     }
 
     /**
@@ -269,13 +257,13 @@ class PiWebClient(private val profile: ServerProfile) {
      */
     fun sessionEvents(
         session: SessionInfo,
-        machineId: String = "local",
+        machineId: String = defaultMachineId,
         onEvent: (JSONObject) -> Unit,
         onClosed: (String) -> Unit,
         onOpen: () -> Unit = {},
     ): WebSocket {
         val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
-        val url = "$wsBase/api/machines/$machineId/sessions/${enc(session.id)}/events" +
+        val url = "$wsBase/${machineSessionPath(machineId, session.id)}/events" +
             "?cwd=${enc(session.cwd)}&media=reference"
         val request = Request.Builder().url(url).apply {
             if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
@@ -305,6 +293,25 @@ class PiWebClient(private val profile: ServerProfile) {
     }
 
     companion object {
+        private fun buildHttp(profile: ServerProfile): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            // 跨主机重定向不得携带认证 Cookie：逐跳校验 origin。
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                val baseHost = okhttp3.HttpUrl.Companion.run {
+                    profile.baseUrl.toHttpUrlOrNull()?.host
+                }
+                val cleaned = if (baseHost == null || request.url.host != baseHost) {
+                    request.newBuilder().removeHeader("Cookie").build()
+                } else request
+                chain.proceed(cleaned)
+            }
+            .build()
+
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         fun parseSessionInfo(o: JSONObject): SessionInfo = SessionInfo(
@@ -332,6 +339,7 @@ class PiWebClient(private val profile: ServerProfile) {
                 isCompacting = o.optBoolean("isCompacting"),
                 modelLabel = modelLabel,
                 thinkingLevel = o.optString("thinkingLevel").ifBlank { null },
+                pendingDialogs = parsePendingDialogs(o),
             )
         }
 
@@ -365,7 +373,15 @@ class PiWebClient(private val profile: ServerProfile) {
                             part.optJSONObject("arguments")?.toString(2) ?: "",
                             part.optString("name").ifBlank { null },
                         )
-                        "image" -> parts += ChatPart(PartKind.OTHER, "[图片]")
+                        "image" -> parts += ChatPart(
+                            PartKind.IMAGE,
+                            "[图片]",
+                            image = SessionImage.from(
+                                part.optString("mediaId"),
+                                part.optString("data"),
+                                part.optLong("byteSize", 0L),
+                            ),
+                        )
                         else -> Unit
                     }
                 }

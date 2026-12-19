@@ -30,9 +30,14 @@ data class SessionInfo(
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: firstMessage.ifBlank { id }
 }
 
-enum class PartKind { TEXT, THINKING, TOOL_CALL, TOOL_RESULT, OTHER }
+enum class PartKind { TEXT, THINKING, TOOL_CALL, TOOL_RESULT, IMAGE, OTHER }
 
-data class ChatPart(val kind: PartKind, val text: String, val toolName: String? = null)
+data class ChatPart(
+    val kind: PartKind,
+    val text: String,
+    val toolName: String? = null,
+    val image: SessionImage? = null,
+)
 
 data class ChatMessage(
     val role: String,
@@ -49,7 +54,16 @@ data class SessionStatus(
     val isCompacting: Boolean,
     val modelLabel: String?,
     val thinkingLevel: String?,
-)
+    val pendingDialogs: List<PendingDialogInfo> = emptyList(),
+) {
+    internal fun openDialog(dialog: PendingDialogInfo): SessionStatus {
+        if (dialog.dialogId.isBlank() || pendingDialogs.any { it.dialogId == dialog.dialogId }) return this
+        return copy(pendingDialogs = pendingDialogs + dialog)
+    }
+
+    internal fun closeDialog(dialogId: String): SessionStatus =
+        copy(pendingDialogs = pendingDialogs.filterNot { it.dialogId == dialogId })
+}
 
 data class TranscriptSnapshot(
     val messages: List<ChatMessage>,

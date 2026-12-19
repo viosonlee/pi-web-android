@@ -4,6 +4,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// 私有リポジトリの Releases に匿名でアクセスしない。更新元は配布側が指定する。
+val reviewBuild = providers.gradleProperty("piwebReviewBuild").map { it == "true" }.orElse(false).get()
+val updateFeedUrl = providers.gradleProperty("piwebUpdateFeedUrl").orElse("").get()
+require(updateFeedUrl.isEmpty() || Regex("""https://[A-Za-z0-9._~:/?&=%+-]+""").matches(updateFeedUrl)) {
+    "piwebUpdateFeedUrl must be an HTTPS URL without embedded credentials"
+}
+
 android {
     namespace = "org.viosonlee.piweb"
     compileSdk = 35
@@ -15,6 +22,8 @@ android {
         targetSdk = 35
         versionCode = 8
         versionName = "0.3.1"
+        manifestPlaceholders["appLabel"] = "PI WEB"
+        buildConfigField("String", "UPDATE_FEED_URL", "\"$updateFeedUrl\"")
     }
 
     signingConfigs {
@@ -36,7 +45,10 @@ android {
             }
         }
         debug {
-            if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
+            if (reviewBuild) {
+                applicationIdSuffix = ".review"
+                manifestPlaceholders["appLabel"] = "PI WEB Review"
+            } else if (!System.getenv("KEYSTORE_PATH").isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
@@ -55,6 +67,9 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")

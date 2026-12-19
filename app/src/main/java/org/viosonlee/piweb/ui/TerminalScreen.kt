@@ -1,5 +1,6 @@
 package org.viosonlee.piweb.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.TerminalApi
@@ -69,63 +71,132 @@ fun TerminalScreen(
     val rows = 40
     val scrollState = rememberScrollState()
 
-    suspend fun refreshList() {
-        runCatching { api.list() }
-            .onSuccess { list ->
+    val attachEpoch = remember(api) { UiRequestEpoch() }
+
+    fun invalidateConnection() {
+        // Compose の再構成より先に、現在の画面から古い通知を遮断する。
+        attachEpoch.advance()
+        connection?.close()
+        connection = null
+        connectionReady = false
+    }
+
+    fun selectTerminal(id: String?) {
+        if (selectedId == id) return
+        invalidateConnection()
+        draft = ""
+        output = ""
+        status = null
+        error = null
+        selectedId = id
+        // A → B → A が一度の再構成にまとまっても接続を作り直す。
+        attachKey++
+    }
+
+    fun leave() {
+        invalidateConnection()
+        onBack()
+    }
+
+    BackHandler { leave() }
+
+    suspend fun refreshList(isCurrent: () -> Boolean = { true }) {
+        try {
+            val list = api.list()
+            if (isCurrent()) {
                 terminals.clear()
                 terminals += list
-                if (selectedId == null) selectedId = list.firstOrNull { !it.exited }?.id
-                    ?: list.firstOrNull()?.id
+                if (selectedId == null) selectTerminal(
+                    list.firstOrNull { !it.exited }?.id ?: list.firstOrNull()?.id,
+                )
             }
-            .onFailure { error = it.message }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent()) error = e.message
+        }
     }
 
     LaunchedEffect(api) { refreshList() }
 
-    // 選択中ターミナルへ接続する。切替・再接続時は張り替える。
+    // 通知を受け取った時点ではなく、Main で状態反映する時点で世代を確認する。
     DisposableEffect(api, selectedId, attachKey) {
         val terminalId = selectedId
-        var conn: TerminalConnection? = null
-        if (terminalId != null) {
+        if (terminalId == null) {
+            onDispose { }
+        } else {
+            val token = attachEpoch.advance()
+            fun isCurrent() = attachEpoch.current(token)
+            var conn: TerminalConnection? = null
+            var ended = false
             output = ""
+            error = null
             status = "连接中…"
             connectionReady = false
+
+            fun finish(message: String) {
+                ended = true
+                status = message
+                connectionReady = false
+                connection = null
+                conn?.close()
+            }
+
             val job = scope.launch {
-                runCatching {
-                    api.attach(
+                try {
+                    val attached = api.attach(
                         terminalId = terminalId,
                         cols = cols,
                         rows = rows,
                         onOutput = { chunk ->
                             scope.launch {
-                                output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
+                                if (isCurrent() && !ended) output = (output + chunk).takeLast(MAX_OUTPUT_CHARS)
                             }
                         },
                         onExit = { code ->
                             scope.launch {
-                                status = "已结束" + (code?.let { " (exit $it)" } ?: ""); connectionReady = false; connection = null
-                                refreshList()
+                                if (isCurrent() && !ended) {
+                                    finish("已结束" + (code?.let { " (exit $it)" } ?: ""))
+                                    refreshList(::isCurrent)
+                                }
                             }
                         },
-                        onError = { message -> scope.launch { error = message } },
+                        onError = { message -> scope.launch { if (isCurrent() && !ended) error = message } },
                         onClosed = { reason ->
-                            scope.launch { status = "连接断开：$reason"; connection = null; connectionReady = false }
+                            scope.launch {
+                                if (isCurrent() && !ended) finish("连接断开：$reason")
+                            }
                         },
-                        onReady = { scope.launch { connectionReady = true; status = "已连接" } },
+                        onReady = {
+                            scope.launch {
+                                if (isCurrent() && !ended) {
+                                    connectionReady = true
+                                    status = "已连接"
+                                }
+                            }
+                        },
                     )
-                }.onSuccess {
-                    conn = it
-                    connection = it
-                    status = "已连接"
-                }.onFailure { error = it.message }
+                    if (isCurrent() && !ended) {
+                        conn = attached
+                        connection = attached
+                    } else {
+                        attached.close()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (isCurrent() && !ended) {
+                        finish("连接失败")
+                        error = e.message
+                    }
+                }
             }
             onDispose {
+                attachEpoch.invalidate(token)
                 job.cancel()
                 conn?.close()
                 if (connection === conn) connection = null
             }
-        } else {
-            onDispose { }
         }
     }
 
@@ -135,19 +206,23 @@ fun TerminalScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← 返回") }
+            TextButton(onClick = { leave() }) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
                 Text("终端", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Text(workspacePath, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
             }
             Button(onClick = {
+                val token = attachEpoch.token()
                 scope.launch {
-                    runCatching { api.create(cols, rows) }
-                        .onSuccess { created ->
-                            refreshList()
-                            selectedId = created.id
-                        }
-                        .onFailure { error = it.message }
+                    try {
+                        val created = api.create(cols, rows)
+                        if (attachEpoch.current(token)) selectTerminal(created.id)
+                        refreshList()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (attachEpoch.current(token)) error = e.message
+                    }
                 }
             }) { Text("新建") }
         }
@@ -163,7 +238,7 @@ fun TerminalScreen(
                     if (terminal.id == selectedId) {
                         Button(onClick = { }) { Text(label, fontSize = 12.sp) }
                     } else {
-                        OutlinedButton(onClick = { selectedId = terminal.id }) {
+                        OutlinedButton(onClick = { selectTerminal(terminal.id) }) {
                             Text(label, fontSize = 12.sp)
                         }
                     }
@@ -218,17 +293,23 @@ fun TerminalScreen(
                     Text(label, fontSize = 12.sp)
                 }
             }
-            OutlinedButton(onClick = { attachKey++ }) { Text("重新连接", fontSize = 12.sp) }
+            OutlinedButton(onClick = { invalidateConnection(); attachKey++ }) { Text("重新连接", fontSize = 12.sp) }
             selectedId?.let { terminalId ->
                 OutlinedButton(onClick = {
+                    val token = attachEpoch.token()
                     scope.launch {
-                        runCatching { api.close(terminalId) }
-                            .onSuccess {
-                                if (selectedId == terminalId) selectedId = null
-                                output = ""
-                                refreshList()
+                        try {
+                            api.close(terminalId)
+                            if (attachEpoch.current(token) && selectedId == terminalId) {
+                                selectTerminal(null)
+                                val refreshToken = attachEpoch.token()
+                                refreshList { attachEpoch.current(refreshToken) }
                             }
-                            .onFailure { error = it.message }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (attachEpoch.current(token)) error = e.message
+                        }
                     }
                 }) { Text("关闭", fontSize = 12.sp) }
             }

@@ -1,5 +1,6 @@
 package org.viosonlee.piweb.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -36,6 +38,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.viosonlee.piweb.api.FileContent
 import org.viosonlee.piweb.api.FileEntry
@@ -76,21 +80,69 @@ fun FilesScreen(
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
     var openFile by remember { mutableStateOf<FileContent?>(null) }
     var openFilePath by remember { mutableStateOf<String?>(null) }
-    // 開く要求の世代。古い要求の結果で新しい選択を上書きしない。
-    var openGeneration by remember { mutableStateOf(0) }
+    val openEpoch = remember(client, project.id, workspace.id) { UiRequestEpoch() }
+    var openJob by remember(openEpoch) { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(client, workspace.id, currentPath, reloadKey) {
+    DisposableEffect(openEpoch) {
+        onDispose {
+            openEpoch.advance()
+            openJob?.cancel()
+        }
+    }
+
+    fun abandonOpen() {
+        openEpoch.advance()
+        openJob?.cancel()
+        openJob = null
+    }
+
+    fun navigateTo(path: String) {
+        // 同じパスを再選択した場合も、直前のファイル選択を取り消す。
+        abandonOpen()
+        if (currentPath != path) {
+            currentPath = path
+            reloadKey++
+            loading = true
+        }
+        error = null
+    }
+
+    fun back() {
+        when {
+            openFile != null -> {
+                abandonOpen()
+                openFile = null
+                openFilePath = null
+                reloadKey++
+            }
+            currentPath.isNotEmpty() -> navigateTo(currentPath.substringBeforeLast('/', ""))
+            else -> {
+                abandonOpen()
+                onBack()
+            }
+        }
+    }
+
+    BackHandler { back() }
+
+    val requestedPath = currentPath
+    val requestedReload = reloadKey
+    LaunchedEffect(client, project.id, workspace.id, requestedPath, requestedReload) {
         loading = true
         error = null
         try {
-            val tree = client.fileTree(project.id, workspace.id, currentPath)
-            entries.clear()
-            entries += tree.entries
-            truncated = tree.truncated
+            val tree = client.fileTree(project.id, workspace.id, requestedPath)
+            if (requestedPath == currentPath && requestedReload == reloadKey) {
+                entries.clear()
+                entries += tree.entries
+                truncated = tree.truncated
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            error = e.message
+            if (requestedPath == currentPath && requestedReload == reloadKey) error = e.message
         }
-        loading = false
+        if (requestedPath == currentPath && requestedReload == reloadKey) loading = false
     }
 
     fun runAction(action: suspend () -> Unit) {
@@ -114,11 +166,7 @@ fun FilesScreen(
             workspace = workspace,
             path = openFilePath!!,
             initial = opened,
-            onBack = {
-                openFile = null
-                openFilePath = null
-                reloadKey++
-            },
+            onBack = { back() },
         )
         }
         return
@@ -127,13 +175,7 @@ fun FilesScreen(
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(
-                onClick = {
-                    if (currentPath.isEmpty()) {
-                        onBack()
-                    } else {
-                        currentPath = currentPath.substringBeforeLast('/', "")
-                    }
-                },
+                onClick = { back() },
             ) { Text("← 返回") }
             Column(modifier = Modifier.weight(1f)) {
                 Text(project.name, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -143,19 +185,19 @@ fun FilesScreen(
                     fontFamily = FontFamily.Monospace,
                 )
             }
-            TextButton(onClick = { reloadKey++ }) { Text("刷新") }
+            TextButton(onClick = { abandonOpen(); reloadKey++ }) { Text("刷新") }
         }
         // パンくず
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = { currentPath = "" }) { Text("根目录") }
+            TextButton(onClick = { navigateTo("") }) { Text("根目录") }
             val segments = currentPath.split('/').filter { it.isNotEmpty() }
             segments.forEachIndexed { index, segment ->
                 Text("/", fontSize = 13.sp)
                 TextButton(
-                    onClick = { currentPath = segments.take(index + 1).joinToString("/") },
+                    onClick = { navigateTo(segments.take(index + 1).joinToString("/")) },
                 ) { Text(segment) }
             }
         }
@@ -182,22 +224,22 @@ fun FilesScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable {
                             if (entry.isDirectory) {
-                                // 進行中のファイルを開く要求を無効化する。
-                                openGeneration++
-                                currentPath = entry.path
+                                navigateTo(entry.path)
                             } else {
-                                val generation = ++openGeneration
-                                scope.launch {
+                                abandonOpen()
+                                val token = openEpoch.token()
+                                error = null
+                                openJob = scope.launch {
                                     try {
-                                        val content =
-                                            client.readFile(project.id, workspace.id, entry.path)
-                                        // 世代が進んでいたら古い要求なので捨てる。
-                                        if (generation == openGeneration) {
+                                        val content = client.readFile(project.id, workspace.id, entry.path)
+                                        if (openEpoch.current(token)) {
                                             openFile = content
                                             openFilePath = entry.path
                                         }
+                                    } catch (e: CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
-                                        if (generation == openGeneration) error = e.message
+                                        if (openEpoch.current(token)) error = e.message
                                     }
                                 }
                             }

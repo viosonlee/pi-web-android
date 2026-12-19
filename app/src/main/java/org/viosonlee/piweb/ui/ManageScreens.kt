@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -996,52 +997,102 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     val providers = remember { mutableStateListOf<AuthProviderInfo>() }
-    var flow by remember { mutableStateOf<OAuthFlowInfo?>(null) }
-    var promptText by remember { mutableStateOf("") }
+    var flow by remember(client) { mutableStateOf<OAuthFlowInfo?>(null) }
+    var draft by remember(client) { mutableStateOf(AuthPromptDraft()) }
     var logoutTarget by remember { mutableStateOf<AuthProviderInfo?>(null) }
-    var loginGeneration by remember { mutableStateOf(0) }
+    val requests = remember(client) { AuthFlowRequests() }
+    var pending by remember(client) { mutableStateOf<AuthFlowRequests.Operation?>(null) }
+    var operationEpoch by remember(client) { mutableStateOf(0L) }
 
     LaunchedEffect(client, reload) {
         loading = true
-        error = null
         try {
+            val nextProviders = client.authProviders()
             providers.clear()
-            providers += client.authProviders()
+            providers += nextProviders
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message
+        } finally {
+            loading = false
         }
-        loading = false
     }
 
-    // フロー実行中は状態をポーリングする。
+    fun publish(next: OAuthFlowInfo?) {
+        val prompt = next?.takeIf { it.status == "running" }?.let { f ->
+            f.promptRequestId?.let { AuthPromptIdentity(f.flowId, it) }
+        }
+        draft = draft.forPrompt(prompt)
+        flow = next
+        if (next != null && next.status != "running") reload++
+    }
+
+    fun runOperation(
+        operation: AuthFlowRequests.Operation,
+        expectedFlowId: String? = null,
+        failedDraft: AuthPromptDraft? = null,
+        request: suspend () -> OAuthFlowInfo,
+    ) {
+        val ticket = requests.begin(operation)
+        operationEpoch = ticket
+        pending = operation
+        error = null
+        scope.launch {
+            try {
+                val next = request()
+                check(expectedFlowId == null || next.flowId == expectedFlowId) {
+                    "服务器返回了不匹配的认证会话"
+                }
+                if (requests.finish(ticket)) {
+                    pending = null
+                    publish(next)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requests.finish(ticket)) {
+                    pending = null
+                    error = e.message
+                    failedDraft?.let { submitted ->
+                        submitted.identity?.let { identity -> draft = draft.restore(identity, submitted.text) }
+                    }
+                }
+            }
+        }
+    }
+
+    // 操作中はポーリングせず、切替直前の応答・エラーも世代で破棄する。
     val activeFlow = flow
-    LaunchedEffect(activeFlow?.flowId, activeFlow?.status) {
-        if (activeFlow != null && activeFlow.status == "running") {
+    LaunchedEffect(client, activeFlow?.flowId, activeFlow?.status, pending, operationEpoch) {
+        if (activeFlow != null && activeFlow.status == "running" && pending == null) {
             while (true) {
                 delay(2000)
-                val next = runCatching { client.oauthFlow(activeFlow.flowId) }
-                    .onFailure { error = it.message }
-                    .getOrNull() ?: continue
-                flow = next
-                if (next.status != "running") {
-                    reload++
-                    break
+                val ticket = requests.pollTicket() ?: break
+                try {
+                    val next = client.oauthFlow(activeFlow.flowId)
+                    if (!requests.acceptsPoll(ticket) || flow?.flowId != activeFlow.flowId) break
+                    check(next.flowId == activeFlow.flowId) { "服务器返回了不匹配的认证会话" }
+                    publish(next)
+                    if (next.status != "running") break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!requests.acceptsPoll(ticket) || flow?.flowId != activeFlow.flowId) break
+                    error = e.message
                 }
             }
         }
     }
 
     fun startLogin(provider: AuthProviderInfo) {
-        val gen = ++loginGeneration
-        scope.launch {
-            runCatching {
-                if (provider.authType == "api_key" || provider.loginFlow == "interactive") {
-                    client.startApiKeyLogin(provider.id)
-                } else {
-                    client.startOAuthLogin(provider.id)
-                }
-            }.onSuccess { if (gen == loginGeneration) flow = it }
-                .onFailure { if (gen == loginGeneration) error = it.message }
+        publish(null)
+        runOperation(AuthFlowRequests.Operation.START) {
+            if (provider.authType == "api_key" || provider.loginFlow == "interactive") {
+                client.startApiKeyLogin(provider.id)
+            } else {
+                client.startOAuthLogin(provider.id)
+            }
         }
     }
 
@@ -1087,53 +1138,46 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                 for (line in currentFlow.progress) {
                                     Text(line, fontSize = 12.sp)
                                 }
-                                if (currentFlow.promptRequestId != null) {
+                                if (currentFlow.status == "running" && currentFlow.promptRequestId != null) {
+                                    val identity = AuthPromptIdentity(currentFlow.flowId, currentFlow.promptRequestId)
                                     Text(currentFlow.promptMessage ?: "", fontSize = 13.sp)
                                     OutlinedTextField(
-                                        value = promptText,
-                                        onValueChange = { promptText = it },
+                                        value = draft.takeIf { it.identity == identity }?.text.orEmpty(),
+                                        onValueChange = { draft = draft.edit(identity, it) },
+                                        enabled = pending == null,
                                         label = {
-                                            Text(currentFlow.promptPlaceholder ?: "入力")
+                                            Text(currentFlow.promptPlaceholder ?: "输入")
                                         },
                                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                     )
                                     Button(
                                         modifier = Modifier.padding(top = 8.dp),
+                                        enabled = pending == null && draft.identity == identity && draft.text.isNotBlank(),
                                         onClick = {
-                                            val requestId = currentFlow.promptRequestId
-                                            val submittedFlowId = currentFlow.flowId
-                                            val value = promptText
-                                            promptText = ""
-                                            scope.launch {
-                                                runCatching {
-                                                    client.respondOAuthFlow(
-                                                        currentFlow.flowId,
-                                                        requestId,
-                                                        value,
-                                                    )
-                                                }.onSuccess { if (flow?.flowId == submittedFlowId) flow = it }
-                                                    .onFailure { if (flow?.flowId == submittedFlowId) { error = it.message; if (promptText.isEmpty()) promptText = value } }
+                                            if (requests.pending == null && draft.identity == identity) {
+                                                val submitted = draft
+                                                draft = draft.edit(identity, "")
+                                                runOperation(AuthFlowRequests.Operation.RESPOND, identity.flowId, submitted) {
+                                                    client.respondOAuthFlow(identity.flowId, identity.requestId, submitted.text)
+                                                }
                                             }
                                         },
                                     ) { Text("发送") }
                                 }
-                                if (currentFlow.selectRequestId != null) {
+                                if (currentFlow.status == "running" && currentFlow.selectRequestId != null) {
                                     Text(currentFlow.selectMessage ?: "", fontSize = 13.sp)
                                     for ((value, label) in currentFlow.selectOptions) {
                                         OutlinedButton(
                                             modifier = Modifier.padding(top = 4.dp),
+                                            enabled = pending == null,
                                             onClick = {
                                                 val requestId = currentFlow.selectRequestId
-                                                scope.launch {
-                                                    runCatching {
-                                                        client.respondOAuthFlow(
-                                                            currentFlow.flowId,
-                                                            requestId,
-                                                            value,
-                                                        )
-                                                    }.onSuccess { if (flow?.flowId == currentFlow.flowId) flow = it }
-                                                        .onFailure { error = it.message }
+                                                if (requests.pending == null && flow?.flowId == currentFlow.flowId &&
+                                                    flow?.selectRequestId == requestId && flow?.status == "running") {
+                                                    runOperation(AuthFlowRequests.Operation.RESPOND, currentFlow.flowId) {
+                                                        client.respondOAuthFlow(currentFlow.flowId, requestId, value)
+                                                    }
                                                 }
                                             },
                                         ) { Text(label.ifBlank { value }) }
@@ -1144,16 +1188,24 @@ private fun AuthPage(client: PiWebClient, onBack: () -> Unit) {
                                     modifier = Modifier.padding(top = 8.dp),
                                 ) {
                                     if (currentFlow.status == "running") {
-                                        OutlinedButton(onClick = {
-                                            scope.launch {
-                                                runCatching {
-                                                    client.cancelOAuthFlow(currentFlow.flowId)
-                                                }.onSuccess { if (flow?.flowId == currentFlow.flowId) flow = it }
-                                                    .onFailure { error = it.message }
-                                            }
-                                        }) { Text("取消") }
+                                        OutlinedButton(
+                                            enabled = pending != AuthFlowRequests.Operation.CANCEL,
+                                            onClick = {
+                                                if (flow?.flowId == currentFlow.flowId && flow?.status == "running" &&
+                                                    requests.pending != AuthFlowRequests.Operation.CANCEL) {
+                                                    draft = draft.copy(text = "")
+                                                    runOperation(AuthFlowRequests.Operation.CANCEL, currentFlow.flowId) {
+                                                        client.cancelOAuthFlow(currentFlow.flowId)
+                                                    }
+                                                }
+                                            },
+                                        ) { Text("取消") }
                                     } else {
-                                        OutlinedButton(onClick = { flow = null }) {
+                                        OutlinedButton(onClick = {
+                                            requests.invalidate()
+                                            pending = null
+                                            publish(null)
+                                        }) {
                                             Text("关闭")
                                         }
                                     }

@@ -44,14 +44,14 @@ data class FileContent(
 private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
 private fun workspacePrefix(projectId: String, workspaceId: String, machineId: String): String =
-    "api/machines/$machineId/projects/${enc(projectId)}/workspaces/${enc(workspaceId)}"
+    machineWorkspacePath(machineId, projectId, workspaceId)
 
 /** ディレクトリ一覧。metadata=full でサイズと更新時刻も取得する。 */
 suspend fun PiWebClient.fileTree(
     projectId: String,
     workspaceId: String,
     path: String = "",
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): FileTree {
     val root = JSONObject(
         rawRequest(
@@ -89,7 +89,7 @@ suspend fun PiWebClient.readFile(
     projectId: String,
     workspaceId: String,
     path: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): FileContent {
     val o = JSONObject(
         rawRequest(
@@ -119,7 +119,7 @@ suspend fun PiWebClient.filePreviewBytes(
     workspaceId: String,
     path: String,
     maxBytes: Long,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): ByteArray = rawBytes(
     "${workspacePrefix(projectId, workspaceId, machineId)}/file/preview?path=${enc(path)}",
     maxBytes,
@@ -137,7 +137,7 @@ suspend fun PiWebClient.writeFile(
     content: String,
     createDirs: Boolean = true,
     overwrite: Boolean = true,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     val params = StringBuilder("path=").append(enc(path))
     if (!createDirs) params.append("&createDirs=false")
@@ -157,7 +157,7 @@ suspend fun PiWebClient.createDirectory(
     projectId: String,
     workspaceId: String,
     path: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     val trimmed = path.trim('/')
     writeFile(projectId, workspaceId, "$trimmed/.gitkeep", "", overwrite = false, machineId = machineId)
@@ -167,7 +167,7 @@ suspend fun PiWebClient.deleteFile(
     projectId: String,
     workspaceId: String,
     path: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     rawRequest(
         "DELETE",
@@ -181,7 +181,7 @@ suspend fun PiWebClient.deleteDirectory(
     workspaceId: String,
     path: String,
     recursive: Boolean = false,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     val suffix = if (recursive) "&recursive=true" else ""
     rawRequest(
@@ -197,7 +197,7 @@ suspend fun PiWebClient.moveFile(
     fromPath: String,
     toPath: String,
     overwrite: Boolean = false,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     val suffix = if (overwrite) "&overwrite=true" else ""
     rawRequest(
@@ -212,7 +212,7 @@ suspend fun PiWebClient.moveDirectory(
     workspaceId: String,
     fromPath: String,
     toPath: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     rawRequest(
         "POST",

@@ -15,6 +15,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
+      - name: Verify Android sources
+        run: ./gradlew testDebugUnitTest lintDebug --stacktrace
       - name: Decode keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -32,7 +34,7 @@ jobs:
           KEY_ALIAS: piweb
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then gradle assembleRelease --stacktrace; else gradle assembleDebug --stacktrace; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ./gradlew assembleRelease --stacktrace; else ./gradlew assembleDebug --stacktrace; fi
       - uses: actions/upload-artifact@v4
         with:
           name: pi-web-android-debug

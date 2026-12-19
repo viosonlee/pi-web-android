@@ -1,38 +1,37 @@
 # pi-web-android
 
-[PI WEB](https://github.com/jmfederico/pi-web)（MIT）の Android ネイティブクライアント。
-Kotlin + Jetpack Compose で、既存の pi-web / pi-web-sessiond サーバーに接続する。
-全量移植を目標とし、段階的に機能を追加する。
+[PI WEB](https://github.com/jmfederico/pi-web/tree/v1.202612.4)（MIT）の Android ネイティブクライアント。
+Kotlin / Jetpack Compose で既存の pi-web / pi-web-sessiond に接続する。プロトコルの基準は上流 `v1.202612.4`。
 
-基準バージョン: pi-web `1.202612.4`。プロトコル契約は上流
-`src/client/src/api/{clients,urls,sockets}.ts` と `src/shared/apiTypes.ts` から抽出する。
+## ビルド・検証
 
-## 現在の版（v0.2）
+JDK 17 と Android SDK 35（Build Tools 35.0.0）が必要。対応端末は Android 8.0（API 26）以降。
 
-- サーバー設定（HTTPS 入口 + Cookie ゲート認証）
-- プロジェクト / ワークスペース一覧
-- セッション一覧・新規セッション
-- チャット: transcript snapshot + WebSocket ストリーミング、送信、停止
-- ツール呼び出し・結果、thinking の表示
-
-## 移植ロードマップ
-
-- [x] 接続・複数サーバー切替、プロジェクト・セッション・チャット基盤
-- [x] Markdown レンダリング、モデル/思考レベル切替、スラッシュコマンド、ask/dialog 応答
-- [x] ファイルツリー・プレビュー・編集・作成・削除・移動
-- [x] ターミナル（paired plugin backend プロトコル）
-- [x] 管理: サーバー状態、遠隔マシン、プロジェクト、プラグイン、パッケージ、設定、プロバイダ認証、通知
-- [ ] 残: 画像/PDF プレビュー、添付アップロード、ANSI カラー描画、プラグイン専用 UI、バックグラウンド通知
-
-## ビルド
-
-JDK 17 が必要。
-
-```bash
-./gradlew assembleDebug
+```sh
+./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-APK は `app/build/outputs/apk/debug/` に出力される。CI（GitHub Actions）でもビルドする。
+Debug APK は `app/build/outputs/apk/debug/` に出力される。
+既存のアプリに上書きせず実機確認する場合は、`./gradlew -PpiwebReviewBuild=true assembleDebug` で「PI WEB Review」を作成する。
+接続情報はアプリの「服务器设置」で入力する。認証情報や署名用の秘密鍵はリポジトリに置かない。
+
+## レビュー用の動作確認
+
+- 2 つのサーバー設定を使って接続と再起動後の選択を確認する。認証が読めない保存設定は再入力を求め、誤ったサーバーには移動しないこと。
+- 同じサーバーで Web 版と Android 版を開き、プロジェクトから会話に入り、送信・停止・再接続、質問への回答、ダイアログの開閉、添付の表示を照合する。
+- 認証中にプロバイダーを切り替える。質問を入力中に別の質問へ遷移したり、応答待ちでキャンセルしたりしても、前の入力・状態が復活しないこと。
+- ファイルを開いている途中で戻る／ルート／パンくずを選ぶ。古い結果が表示されないこと。画像と PDF を開き、描画前・描画中・描画後に離れても繰り返し開けること。
+- 2 つのターミナルを切り替え、古い出力・終了通知で新しい接続が変化しないこと。別のマシンを使う場合は、Web 版と同じマシンのワークスペースを選択して確認する。
+
+## 対応範囲と配布
+
+チャット、ファイル操作、画像/PDF 作業領域プレビュー、端末チャネル、管理画面を段階的に移植している。
+Web 固有の UI（例：プラグイン専用ビュー）、バックグラウンド完了通知、完全な端末エミュレーションは対象外。
+Android の履歴スナップショットは直近 100 件で、送信のサーバー側冪等性はプロトコルに依存する。
+
+アプリの自動更新は既定で無効。配布先が用意できたときだけ、GitHub Releases 互換の HTTPS JSON エンドポイントを
+ビルド時に `-PpiwebUpdateFeedUrl=https://…` で指定する。私有 Releases の URL やアクセストークンは埋め込まない。
+署名とタグによる公開は、レビュー・実機確認と配布方法の決定後に行う。
 
 ## ライセンス
 

@@ -41,6 +41,7 @@ data class CommandResultInfo(
     val promptDraft: String?,
     val session: SessionInfo? = null,
     val raw: JSONObject,
+    val tree: SessionTreeSnapshot? = null,
 )
 
 data class CommandOptionInfo(val value: String, val label: String, val description: String?)
@@ -118,7 +119,7 @@ data class SessionStatusDetail(
 private fun encChat(value: String): String = URLEncoder.encode(value, "UTF-8")
 
 private fun sessionBase(session: SessionInfo, machineId: String): String =
-    "api/machines/$machineId/sessions/${encChat(session.id)}"
+    machineSessionPath(machineId, session.id)
 
 private fun sessionQueryPath(session: SessionInfo, endpoint: String, machineId: String): String =
     "${sessionBase(session, machineId)}/$endpoint?cwd=${encChat(session.cwd)}"
@@ -164,6 +165,27 @@ fun parsePendingDialog(o: JSONObject): PendingDialogInfo {
     )
 }
 
+internal fun parsePendingDialogs(o: JSONObject): List<PendingDialogInfo> {
+    val dialogs = o.optJSONArray("pendingDialogs") ?: return emptyList()
+    return (0 until dialogs.length()).mapNotNull { i ->
+        dialogs.optJSONObject(i)?.let(::parsePendingDialog)?.takeIf { it.dialogId.isNotBlank() }
+    }.distinctBy { it.dialogId }
+}
+
+// 最新スナップショットでは、会話を進めない通知を飛ばして未回答の質問を復元する。
+internal fun pendingTranscriptAsk(messages: JSONArray): AskRequestInfo? {
+    for (i in messages.length() - 1 downTo 0) {
+        val message = messages.optJSONObject(i) ?: continue
+        val ask = message.optJSONObject("details")?.optJSONObject("ask")?.let(::parseAskRequest)
+        if (ask != null) return ask
+        when (message.optString("role")) {
+            "user", "assistant", "toolResult" -> return null
+            "custom" -> if (message.optString("customType") == "pi-web.ask.answers") return null
+        }
+    }
+    return null
+}
+
 fun parseQueuedMessage(o: JSONObject): QueuedMessageInfo = QueuedMessageInfo(
     kind = o.optString("kind"),
     text = o.optString("text"),
@@ -173,7 +195,6 @@ fun parseQueuedMessage(o: JSONObject): QueuedMessageInfo = QueuedMessageInfo(
 
 fun parseSessionStatusDetail(o: JSONObject): SessionStatusDetail {
     val queued = o.optJSONArray("queuedMessages")
-    val dialogs = o.optJSONArray("pendingDialogs")
     val warnings = o.optJSONArray("warnings")
     return SessionStatusDetail(
         sessionId = o.optString("sessionId"),
@@ -185,8 +206,7 @@ fun parseSessionStatusDetail(o: JSONObject): SessionStatusDetail {
         pendingMessageCount = o.optInt("pendingMessageCount"),
         queuedMessages = if (queued == null) emptyList()
         else List(queued.length()) { parseQueuedMessage(queued.optJSONObject(it) ?: JSONObject()) },
-        pendingDialogs = if (dialogs == null) emptyList()
-        else List(dialogs.length()) { parsePendingDialog(dialogs.optJSONObject(it) ?: JSONObject()) },
+        pendingDialogs = parsePendingDialogs(o),
         messageCount = if (o.has("messageCount") && !o.isNull("messageCount")) o.optInt("messageCount") else null,
         totalTokens = o.optJSONObject("tokens")?.optLong("total") ?: 0L,
         cost = o.optDouble("cost", 0.0),
@@ -262,6 +282,7 @@ private fun parseCommandResult(o: JSONObject): CommandResultInfo {
             ).takeIf { it.id.isNotBlank() }
         },
         raw = o,
+        tree = if (o.optString("type") == "tree") parseSessionTree(o.getJSONObject("tree")) else null,
     )
 }
 
@@ -270,7 +291,7 @@ private fun parseCommandResult(o: JSONObject): CommandResultInfo {
 /** 選択可能なモデル一覧（GET models）。 */
 suspend fun PiWebClient.chatModels(
     session: SessionInfo,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): List<ModelInfo> {
     val root = JSONObject(rawRequest("GET", sessionQueryPath(session, "models", machineId)))
     val array = root.optJSONArray("models") ?: JSONArray()
@@ -282,7 +303,7 @@ suspend fun PiWebClient.chatSetModel(
     session: SessionInfo,
     provider: String,
     modelId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail {
     val fields = JSONObject().put("provider", provider).put("modelId", modelId)
     return parseSessionStatusDetail(JSONObject(postSession(session, "model", machineId, fields)))
@@ -292,7 +313,7 @@ suspend fun PiWebClient.chatSetModel(
 suspend fun PiWebClient.chatCycleModel(
     session: SessionInfo,
     direction: String = "forward",
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail {
     val fields = JSONObject().put("direction", direction)
     return parseSessionStatusDetail(JSONObject(postSession(session, "model/cycle", machineId, fields)))
@@ -301,7 +322,7 @@ suspend fun PiWebClient.chatCycleModel(
 /** 思考レベル一覧（GET thinking-levels）。 */
 suspend fun PiWebClient.chatThinkingLevels(
     session: SessionInfo,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): List<String> {
     val root = JSONObject(rawRequest("GET", sessionQueryPath(session, "thinking-levels", machineId)))
     val array = root.optJSONArray("levels") ?: JSONArray()
@@ -312,7 +333,7 @@ suspend fun PiWebClient.chatThinkingLevels(
 suspend fun PiWebClient.chatSetThinkingLevel(
     session: SessionInfo,
     level: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail {
     val fields = JSONObject().put("level", level)
     return parseSessionStatusDetail(JSONObject(postSession(session, "thinking-level", machineId, fields)))
@@ -321,7 +342,7 @@ suspend fun PiWebClient.chatSetThinkingLevel(
 /** 思考レベル循環切替（POST thinking-level/cycle）。 */
 suspend fun PiWebClient.chatCycleThinkingLevel(
     session: SessionInfo,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail =
     parseSessionStatusDetail(JSONObject(postSession(session, "thinking-level/cycle", machineId)))
 
@@ -330,7 +351,7 @@ suspend fun PiWebClient.chatCycleThinkingLevel(
 /** スラッシュコマンド一覧（GET commands）。 */
 suspend fun PiWebClient.chatCommands(
     session: SessionInfo,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): List<SlashCommandInfo> {
     val array = JSONArray(rawRequest("GET", sessionQueryPath(session, "commands", machineId)))
     return List(array.length()) { i ->
@@ -348,7 +369,7 @@ suspend fun PiWebClient.chatCommands(
 suspend fun PiWebClient.chatRunCommand(
     session: SessionInfo,
     text: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): CommandResultInfo {
     val fields = JSONObject().put("text", text)
     return parseCommandResult(JSONObject(postSession(session, "commands/run", machineId, fields)))
@@ -359,7 +380,7 @@ suspend fun PiWebClient.chatRespondToCommand(
     session: SessionInfo,
     requestId: String,
     value: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): CommandResultInfo {
     val fields = JSONObject().put("requestId", requestId).put("value", value)
     return parseCommandResult(JSONObject(postSession(session, "commands/respond", machineId, fields)))
@@ -372,7 +393,7 @@ suspend fun PiWebClient.chatSubmitAsk(
     session: SessionInfo,
     askId: String,
     answers: List<AskAnswerInfo>,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail {
     val answersArray = JSONArray()
     for (answer in answers) {
@@ -391,7 +412,7 @@ suspend fun PiWebClient.chatSubmitAsk(
 suspend fun PiWebClient.chatCancelAsk(
     session: SessionInfo,
     askId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail {
     val fields = JSONObject().put("askId", askId)
     return parseSessionStatusDetail(JSONObject(postSession(session, "ask/cancel", machineId, fields)))
@@ -406,7 +427,7 @@ suspend fun PiWebClient.chatAnswerDialog(
     session: SessionInfo,
     dialogId: String,
     value: Any,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): JSONObject {
     val fields = JSONObject().put("dialogId", dialogId).put("value", value)
     return JSONObject(postSession(session, "dialogs/answer", machineId, fields))
@@ -416,7 +437,7 @@ suspend fun PiWebClient.chatAnswerDialog(
 suspend fun PiWebClient.chatCancelDialog(
     session: SessionInfo,
     dialogId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): JSONObject {
     val fields = JSONObject().put("dialogId", dialogId)
     return JSONObject(postSession(session, "dialogs/cancel", machineId, fields))
@@ -427,14 +448,14 @@ suspend fun PiWebClient.chatCancelDialog(
 /** 状態取得（GET status）。pendingDialogs・queuedMessages を含む詳細版。 */
 suspend fun PiWebClient.chatStatus(
     session: SessionInfo,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail =
     parseSessionStatusDetail(JSONObject(rawRequest("GET", sessionQueryPath(session, "status", machineId))))
 
 /** キュー全消去（POST queue/clear）。 */
 suspend fun PiWebClient.chatClearQueue(
     session: SessionInfo,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail =
     parseSessionStatusDetail(JSONObject(postSession(session, "queue/clear", machineId)))
 
@@ -442,7 +463,7 @@ suspend fun PiWebClient.chatClearQueue(
 suspend fun PiWebClient.chatDismissWarning(
     session: SessionInfo,
     dismissId: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ): SessionStatusDetail {
     val fields = JSONObject().put("dismissId", dismissId)
     return parseSessionStatusDetail(JSONObject(postSession(session, "warnings/dismiss", machineId, fields)))
@@ -452,32 +473,59 @@ suspend fun PiWebClient.chatDismissWarning(
 suspend fun PiWebClient.chatRenameSession(
     session: SessionInfo,
     name: String,
-    machineId: String = "local",
+    machineId: String = defaultMachineId,
 ) {
     postSession(session, "name", machineId, JSONObject().put("name", name))
 }
 
 /** セッションをアーカイブ（POST archive）。 */
-suspend fun PiWebClient.chatArchiveSession(session: SessionInfo, machineId: String = "local") {
+suspend fun PiWebClient.chatArchiveSession(session: SessionInfo, machineId: String = defaultMachineId) {
     postSession(session, "archive", machineId)
 }
 
 /** 子孫ごとアーカイブ（POST archive-tree）。 */
-suspend fun PiWebClient.chatArchiveSessionTree(session: SessionInfo, machineId: String = "local") {
+suspend fun PiWebClient.chatArchiveSessionTree(session: SessionInfo, machineId: String = defaultMachineId) {
     postSession(session, "archive-tree", machineId)
 }
 
 /** アーカイブから復元（POST restore）。 */
-suspend fun PiWebClient.chatRestoreSession(session: SessionInfo, machineId: String = "local") {
+suspend fun PiWebClient.chatRestoreSession(session: SessionInfo, machineId: String = defaultMachineId) {
     postSession(session, "restore", machineId)
 }
 
 /** セッション再読み込み（POST reload）。 */
-suspend fun PiWebClient.chatReloadSession(session: SessionInfo, machineId: String = "local") {
+suspend fun PiWebClient.chatReloadSession(session: SessionInfo, machineId: String = defaultMachineId) {
     postSession(session, "reload", machineId)
 }
 
 /** 生成停止（POST stop）。abort と違いランタイム自体を止める。 */
-suspend fun PiWebClient.chatStopSession(session: SessionInfo, machineId: String = "local") {
+suspend fun PiWebClient.chatStopSession(session: SessionInfo, machineId: String = defaultMachineId) {
     postSession(session, "stop", machineId)
+}
+
+/** 上流の現在位置を条件付きで変更する。 */
+suspend fun PiWebClient.chatNavigateTree(
+    session: SessionInfo, target: SessionTreeTarget, instructions: String?,
+): SessionTreeNavigation {
+    val summary = JSONObject().put("mode", when {
+        instructions == null -> "none"
+        instructions.isBlank() -> "default"
+        else -> "custom"
+    })
+    if (!instructions.isNullOrBlank()) summary.put("instructions", instructions)
+    val fields = JSONObject().put("targetId", target.id)
+        .put("expectedLeafId", target.expectedLeafId ?: JSONObject.NULL)
+        .put("summary", summary)
+    val result = JSONObject(postSession(session, "tree/navigate", defaultMachineId, fields))
+    val cancelled = result.getBoolean("cancelled")
+    return SessionTreeNavigation(cancelled, if (cancelled) null else result.opt("editorText") as? String)
+}
+
+/** 元のセッションを残し、指定位置から新しいセッションを作る。 */
+suspend fun PiWebClient.chatForkTree(session: SessionInfo, target: SessionTreeTarget): SessionTreeFork {
+    val fields = JSONObject().put("entryId", target.id)
+        .put("expectedLeafId", target.expectedLeafId ?: JSONObject.NULL)
+    val result = JSONObject(postSession(session, "tree/fork", defaultMachineId, fields))
+    if (result.getBoolean("cancelled")) return SessionTreeFork(true, null, null)
+    return SessionTreeFork(false, PiWebClient.parseSessionInfo(result.getJSONObject("session")), result.opt("promptDraft") as? String)
 }

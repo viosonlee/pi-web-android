@@ -3,7 +3,6 @@ package org.viosonlee.piweb.api
 import okhttp3.WebSocket
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 
 /**
  * ターミナル（必須プラグイン pi-web.terminal）のクライアント。
@@ -34,16 +33,11 @@ class TerminalApi(
     private val client: PiWebClient,
     private val projectId: String,
     private val workspaceId: String,
-    private val machineId: String = "local",
+    private val machineId: String = client.defaultMachineId,
 ) {
     private var cachedRevision: String? = null
 
-    private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-    private fun basePath(): String {
-        val prefix = if (machineId == "local") "api" else "api/machines/${enc(machineId)}"
-        return "$prefix/paired-plugin-backends/$PLUGIN_ID/projects/${enc(projectId)}/workspaces/${enc(workspaceId)}"
-    }
+    private fun basePath(): String = machineTerminalPath(machineId, PLUGIN_ID, projectId, workspaceId)
 
     /** manifest から Terminal プラグインの backendRevision を取得する。 */
     suspend fun revision(): String {
@@ -151,15 +145,22 @@ class TerminalConnection internal constructor(
     private var ready = false
     private var closed = false
     private val pending = mutableListOf<String>()
+    private val lock = Any()
 
     internal fun bind(socket: WebSocket) {
-        this.socket = socket
+        val accepted = synchronized(lock) {
+            if (closed) false else {
+                this.socket = socket
+                true
+            }
+        }
+        if (!accepted) socket.close(1000, "client close")
     }
 
-    val isReady: Boolean get() = ready && !closed
+    val isReady: Boolean get() = synchronized(lock) { ready && !closed }
 
     fun sendInput(data: String): Boolean {
-        if (data.isEmpty() || closed) return false
+        if (data.isEmpty()) return false
         // チャネル上限 64KiB/フレームのため分割する（上流 terminalInputFrames 相当）。
         var rest = data
         while (rest.isNotEmpty()) {
@@ -178,59 +179,66 @@ class TerminalConnection internal constructor(
     }
 
     fun close() {
-        closed = true
-        socket?.close(1000, "client close")
+        val previousSocket = synchronized(lock) {
+            closed = true
+            ready = false
+            pending.clear()
+            socket.also { socket = null }
+        }
+        previousSocket?.close(1000, "client close")
     }
 
-    private fun sendData(data: JSONObject): Boolean {
-        if (closed) return false
+    private fun sendData(data: JSONObject): Boolean = synchronized(lock) {
+        if (closed) return@synchronized false
         val frame = JSONObject().put("version", 1).put("kind", "data").put("data", data).toString()
-        synchronized(pending) {
-            if (!ready) {
-                pending += frame
-                return true
-            }
+        if (!ready) {
+            pending += frame
+            return@synchronized true
         }
-        return socket?.send(frame) == true
+        socket?.send(frame) == true
     }
 
     internal fun handleMessage(text: String) {
         val envelope = runCatching { JSONObject(text) }.getOrNull() ?: return
-        when (envelope.optString("kind")) {
-            "ready" -> {
-                val queued: List<String>
-                synchronized(pending) {
+        synchronized(lock) {
+            if (closed) return
+            when (envelope.optString("kind")) {
+                "ready" -> {
+                    if (ready) return
                     ready = true
-                    queued = pending.toList()
+                    pending.forEach { socket?.send(it) }
                     pending.clear()
+                    onReady()
                 }
-                queued.forEach { socket?.send(it) }
-                onReady()
-            }
-            "error" -> onError(
-                listOf(envelope.optString("code"), envelope.optString("message"))
-                    .filter { it.isNotBlank() }.joinToString(": "),
-            )
-            "data" -> {
-                val frame = envelope.optJSONObject("data") ?: return
-                when (frame.optString("type")) {
-                    "output" -> onOutput(frame.optString("data"))
-                    "exit" -> onExit(
-                        if (frame.has("exitCode") && !frame.isNull("exitCode")) {
-                            frame.optInt("exitCode")
-                        } else {
-                            null
-                        },
-                    )
-                    "error" -> onError(frame.optString("message"))
+                "error" -> onError(
+                    listOf(envelope.optString("code"), envelope.optString("message"))
+                        .filter { it.isNotBlank() }.joinToString(": "),
+                )
+                "data" -> {
+                    val frame = envelope.optJSONObject("data") ?: return
+                    when (frame.optString("type")) {
+                        "output" -> onOutput(frame.optString("data"))
+                        "exit" -> onExit(
+                            if (frame.has("exitCode") && !frame.isNull("exitCode")) {
+                                frame.optInt("exitCode")
+                            } else {
+                                null
+                            },
+                        )
+                        "error" -> onError(frame.optString("message"))
+                    }
                 }
             }
         }
     }
 
     internal fun handleClosed(reason: String) {
-        if (!closed) {
+        synchronized(lock) {
+            if (closed) return
             closed = true
+            ready = false
+            pending.clear()
+            socket = null
             onClosed(reason)
         }
     }

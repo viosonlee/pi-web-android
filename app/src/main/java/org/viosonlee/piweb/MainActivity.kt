@@ -19,12 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,10 +37,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,11 +50,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
 import org.json.JSONObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.viosonlee.piweb.api.ChatMessage
+import org.viosonlee.piweb.api.LOCAL_MACHINE_ID
+import org.viosonlee.piweb.api.MachineInfo
+import org.viosonlee.piweb.api.machines
 import org.viosonlee.piweb.api.ChatPart
 import org.viosonlee.piweb.api.PartKind
 import org.viosonlee.piweb.api.PiWebClient
@@ -63,7 +72,6 @@ import org.viosonlee.piweb.api.SessionStatus
 import org.viosonlee.piweb.api.Workspace
 import org.viosonlee.piweb.api.AskRequestInfo
 import org.viosonlee.piweb.api.ModelInfo
-import org.viosonlee.piweb.api.PendingDialogInfo
 import org.viosonlee.piweb.api.SlashCommandInfo
 import org.viosonlee.piweb.api.chatAnswerDialog
 import org.viosonlee.piweb.api.chatCancelAsk
@@ -72,14 +80,21 @@ import org.viosonlee.piweb.api.chatCommands
 import org.viosonlee.piweb.api.chatModels
 import org.viosonlee.piweb.api.chatRespondToCommand
 import org.viosonlee.piweb.api.chatRunCommand
+import org.viosonlee.piweb.api.CommandResultInfo
+import org.viosonlee.piweb.api.SessionTreeSnapshot
+import org.viosonlee.piweb.api.chatForkTree
+import org.viosonlee.piweb.api.chatNavigateTree
+import org.viosonlee.piweb.ui.SessionTreeDialog
+import org.viosonlee.piweb.ui.UiRequestEpoch
 import org.viosonlee.piweb.api.chatSetModel
 import org.viosonlee.piweb.api.chatSetThinkingLevel
-import org.viosonlee.piweb.api.chatStatus
 import org.viosonlee.piweb.api.chatSubmitAsk
 import org.viosonlee.piweb.api.chatThinkingLevels
 import org.viosonlee.piweb.api.parseAskRequest
+import org.viosonlee.piweb.api.parsePendingDialog
 import org.viosonlee.piweb.ui.AskCard
 import org.viosonlee.piweb.ui.DialogCard
+import org.viosonlee.piweb.ui.SessionImagePart
 import org.viosonlee.piweb.ui.FilesScreen
 import org.viosonlee.piweb.ui.ManageScreen
 import org.viosonlee.piweb.ui.MarkdownText
@@ -144,21 +159,49 @@ private fun PiWebApp(context: Context) {
     val prefs = remember { context.getSharedPreferences("servers", Context.MODE_PRIVATE) }
     // 起動時に現在分と保存済み全サーバーの Cookie を読み、旧平文は暗号化して回書きする。
     val loaded = remember { loadAndMigrateProfiles(prefs) }
-    var profile by remember { mutableStateOf(loaded.profile) }
+    val profileScope = rememberCoroutineScope()
+    var profile by remember { mutableStateOf(loaded.current?.profile ?: ServerProfile("", "", "")) }
+    var currentCredentialOk by remember { mutableStateOf(loaded.current?.credential?.canConnect == true) }
     var savedProfiles by remember { mutableStateOf(loaded.savedProfiles) }
-    var authError by remember { mutableStateOf(loaded.authError) }
+    var authError by remember { mutableStateOf(loaded.error) }
+    var profileBusy by remember { mutableStateOf(false) }
     var screen by remember {
-        mutableStateOf<Screen>(
-            if (profile.baseUrl.isBlank() || authError != null) Screen.Settings else Screen.Projects,
-        )
+        mutableStateOf<Screen>(if (currentCredentialOk) Screen.Projects else Screen.Settings)
     }
-    val client = remember(profile) { PiWebClient(profile) }
+
+    fun changeProfiles(next: List<SavedServerProfile>, selected: SavedServerProfile?, connect: Boolean) {
+        if (profileBusy || (connect && (selected == null || !selected.credential.canConnect))) return
+        profileBusy = true
+        authError = null
+        profileScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    check(persistServerProfiles(prefs, next, selected)) { "保存服务器设置失败，请重试" }
+                }
+                savedProfiles = next
+                profile = selected?.profile ?: ServerProfile("", "", "")
+                currentCredentialOk = selected?.credential?.canConnect == true
+                if (connect) screen = Screen.Projects
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                authError = "保存服务器设置失败，请重试"
+            } finally {
+                profileBusy = false
+            }
+        }
+    }
+
+    val gateway = remember(profile) { PiWebClient(profile) }
+    var machineId by remember(gateway) { mutableStateOf(LOCAL_MACHINE_ID) }
+    val client = remember(gateway, machineId) { gateway.forMachine(machineId) }
     AutoUpdateCheck()
     androidx.activity.compose.BackHandler(enabled = screen !is Screen.Projects) {
         screen = when (val current = screen) {
             is Screen.Chat -> Screen.Sessions(current.project, current.workspace)
             is Screen.Files -> Screen.Sessions(current.project, current.workspace)
             is Screen.Terminal -> Screen.Sessions(current.project, current.workspace)
+            Screen.Settings -> if (currentCredentialOk && !profileBusy) Screen.Projects else Screen.Settings
             else -> Screen.Projects
         }
     }
@@ -168,37 +211,31 @@ private fun PiWebApp(context: Context) {
             initial = profile,
             savedProfiles = savedProfiles,
             authError = authError,
-            onSwitch = { chosen ->
-                if (chosen.cookie.isNotBlank()) authError = null
-                profile = chosen
-                persistProfile(prefs, chosen)
-                screen = Screen.Projects
-            },
+            busy = profileBusy,
+            onSwitch = { chosen -> changeProfiles(savedProfiles, chosen, connect = true) },
             onDelete = { target ->
-                savedProfiles = savedProfiles.filter { it.baseUrl != target.baseUrl }
-                persistProfiles(prefs, savedProfiles)
-                if (target.baseUrl == profile.baseUrl) {
-                    profile = ServerProfile("", "", "")
-                    prefs.edit().remove("name").remove("baseUrl").remove("cookie").apply()
-                }
+                val next = savedProfiles.filter { it.baseUrl != target.baseUrl }
+                val selected = next.firstOrNull { it.baseUrl == profile.baseUrl }
+                changeProfiles(next, selected, connect = false)
             },
             onSave = { saved ->
-                authError = null
-                savedProfiles = (savedProfiles.filter { it.baseUrl != saved.baseUrl } + saved)
-                persistProfiles(prefs, savedProfiles)
-                persistProfile(prefs, saved)
-                profile = saved
-                screen = Screen.Projects
+                val entry = SavedServerProfile(saved.name, saved.baseUrl, ServerCredential.entered(saved.cookie))
+                val next = savedProfiles.filter { it.baseUrl != entry.baseUrl } + entry
+                changeProfiles(next, entry, connect = true)
             },
         )
         Screen.Projects -> ProjectsScreen(
+            gateway = gateway,
             client = client,
             serverName = profile.name.ifBlank { profile.baseUrl },
+            onSelectMachine = { machineId = it },
             onOpenSettings = { screen = Screen.Settings },
-            onOpenWorkspace = { project, workspace -> screen = Screen.Sessions(project, workspace) },
+            onOpenWorkspace = { project, workspace ->
+                if (machineId == client.defaultMachineId) screen = Screen.Sessions(project, workspace)
+            },
             onOpenManage = { screen = Screen.Manage },
         )
-        Screen.Manage -> ManageScreen(client = client, onBack = { screen = Screen.Projects })
+        Screen.Manage -> ManageScreen(client = gateway, onBack = { screen = Screen.Projects })
         is Screen.Files -> FilesScreen(
             client = client, project = current.project, workspace = current.workspace,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
@@ -217,7 +254,7 @@ private fun PiWebApp(context: Context) {
             onOpenFiles = { screen = Screen.Files(current.project, current.workspace) },
             onOpenTerminal = { screen = Screen.Terminal(current.project, current.workspace) },
         )
-        is Screen.Chat -> androidx.compose.runtime.key(current.session.id) {
+        is Screen.Chat -> androidx.compose.runtime.key(client, current.session.id) {
             ChatScreen(
             client = client,
             session = current.session,
@@ -229,136 +266,119 @@ private fun PiWebApp(context: Context) {
     }
 }
 
+private data class SavedServerProfile(
+    val name: String,
+    val baseUrl: String,
+    val credential: ServerCredential,
+) {
+    val profile: ServerProfile get() = ServerProfile(name, baseUrl, credential.cookie)
+}
+
 private data class LoadedProfiles(
-    val profile: ServerProfile,
-    val savedProfiles: List<ServerProfile>,
-    val authError: String?,
+    val current: SavedServerProfile?,
+    val savedProfiles: List<SavedServerProfile>,
+    val error: String?,
 )
 
-/**
- * 保存済みプロファイルの読み込みと旧平文 Cookie の移行。
- * 現在分・保存済み全件を復号し、成功したものは暗号化して回書きする
- * （旧平文が端末に残らないようにする）。復号に失敗した分は元の暗号文を
- * 消さずに残し、authError で再認証を明示する（空 Cookie で黙って進まない）。
- */
-private fun loadAndMigrateProfiles(
-    prefs: android.content.SharedPreferences,
-): LoadedProfiles {
+/** 旧平文を移行し、復号できない資格情報は元の暗号文を保持する。 */
+private fun loadAndMigrateProfiles(prefs: android.content.SharedPreferences): LoadedProfiles {
     val secure = org.viosonlee.piweb.api.SecureStore
-    var authError: String? = null
-
-    val currentRawCookie = prefs.getString("cookie", "") ?: ""
-    var currentCookie = ""
-    var currentOk = true
-    try {
-        currentCookie = secure.decrypt(currentRawCookie)
-    } catch (e: Exception) {
-        currentOk = false
-        authError = e.message
+    val currentUrl = normalizeBaseUrl(prefs.getString("baseUrl", "").orEmpty(), "")
+    val currentRaw = prefs.getString("cookie", "").orEmpty()
+    val current = currentUrl.takeIf(::isValidBaseUrl)?.let {
+        SavedServerProfile(prefs.getString("name", "").orEmpty(), it, ServerCredential.load(currentRaw, secure::decrypt))
     }
-    val profile = ServerProfile(
-        name = prefs.getString("name", "") ?: "",
-        baseUrl = normalizeBaseUrl(prefs.getString("baseUrl", "") ?: "", ""),
-        cookie = currentCookie,
-    )
-
-    // (プロファイル, 保存されていた生の Cookie 文字列, 復号成功か)
-    val entries = mutableListOf<Triple<ServerProfile, String, Boolean>>()
+    val saved = mutableListOf<SavedServerProfile>()
     val raw = prefs.getString("profiles", null)
+    val editor = prefs.edit()
+    var migrationNeeded = false
+    var error = if (current != null && !current.credential.canConnect) "当前服务器的登录凭证不可用，请重新认证" else null
+
+    fun migrate(credential: ServerCredential, original: String): String =
+        try {
+            credential.storedValue(secure::encrypt)
+        } catch (_: Exception) {
+            if (error == null) error = "无法迁移部分已保存的服务器设置"
+            original
+        }
+
+    if (current != null) {
+        val stored = migrate(current.credential, currentRaw)
+        if (stored != currentRaw) {
+            editor.putString("cookie", stored)
+            migrationNeeded = true
+        }
+    }
     if (raw != null) {
-        runCatching {
-            val array = org.json.JSONArray(raw)
+        val array = runCatching { org.json.JSONArray(raw) }.getOrNull()
+        if (array == null) {
+            if (error == null) error = "无法读取已保存的服务器列表"
+        } else {
+            var changed = false
             for (i in 0 until array.length()) {
-                val o = array.getJSONObject(i)
-                val rawCookie = o.optString("cookie")
-                var cookie = ""
-                var ok = true
-                try {
-                    cookie = secure.decrypt(rawCookie)
-                } catch (e: Exception) {
-                    ok = false
-                    if (authError == null) authError = e.message
+                val json = array.optJSONObject(i) ?: continue
+                val url = normalizeBaseUrl(json.optString("baseUrl"), "")
+                val original = json.optString("cookie")
+                val credential = ServerCredential.load(original, secure::decrypt)
+                if (isValidBaseUrl(url)) {
+                    saved += SavedServerProfile(json.optString("name"), url, credential)
                 }
-                entries += Triple(
-                    ServerProfile(o.optString("name"), normalizeBaseUrl(o.optString("baseUrl"), ""), cookie),
-                    rawCookie,
-                    ok,
-                )
+                val migrated = migrate(credential, original)
+                if (original != migrated) {
+                    json.put("cookie", migrated)
+                    changed = true
+                }
+            }
+            if (changed) {
+                editor.putString("profiles", array.toString())
+                migrationNeeded = true
             }
         }
     }
+    if (migrationNeeded) editor.apply()
 
-    // 移行回書き: 復号できた分は暗号化し直し、失敗分は元の値を保持する。
-    val editor = prefs.edit()
-    editor.putString("baseUrl", profile.baseUrl)
-    if (currentOk) editor.putString("cookie", secure.encrypt(currentCookie))
-    if (raw != null) {
-        val array = org.json.JSONArray()
-        for ((saved, rawCookie, ok) in entries) {
-            array.put(
-                org.json.JSONObject()
-                    .put("name", saved.name)
-                    .put("baseUrl", saved.baseUrl)
-                    .put("cookie", if (ok) secure.encrypt(saved.cookie) else rawCookie),
-            )
-        }
-        editor.putString("profiles", array.toString())
+    // 現在分の読み込み結果を優先する。復号失敗行を別の情報で黙って上書きしない。
+    if (current != null) {
+        saved.removeAll { it.baseUrl == current.baseUrl }
+        saved += current
     }
-    editor.apply()
-
-    val list = entries.map { it.first }.toMutableList()
-    if (profile.baseUrl.isNotBlank() && list.none { it.baseUrl == profile.baseUrl }) {
-        list += profile
-    }
-    return LoadedProfiles(profile, list, authError)
+    return LoadedProfiles(current, saved, error)
 }
 
-private fun persistProfiles(prefs: android.content.SharedPreferences, profiles: List<ServerProfile>) {
-    // 解密失敗分（空 Cookie）で既存の保存値を上書きしない。
-    val existing = runCatching {
-        val arr = org.json.JSONArray(prefs.getString("profiles", "[]"))
-        (0 until arr.length()).associate {
-            val o = arr.getJSONObject(it)
-            o.optString("baseUrl") to o.optString("cookie")
-        }
-    }.getOrDefault(emptyMap())
+/** 保存済み一覧と選択中の設定を、一つのトランザクションで更新する。 */
+private fun persistServerProfiles(
+    prefs: android.content.SharedPreferences,
+    profiles: List<SavedServerProfile>,
+    selected: SavedServerProfile?,
+): Boolean {
+    val secure = org.viosonlee.piweb.api.SecureStore
+    val stored = profiles.associate { it.baseUrl to it.credential.storedValue(secure::encrypt) }
     val array = org.json.JSONArray()
-    for (profile in profiles) {
-        if (profile.cookie.isBlank() && !existing[profile.baseUrl].isNullOrBlank()) {
-            array.put(
-                org.json.JSONObject()
-                    .put("name", profile.name)
-                    .put("baseUrl", profile.baseUrl)
-                    .put("cookie", existing[profile.baseUrl]),
-            )
-            continue
-        }
-        array.put(
-            org.json.JSONObject()
-                .put("name", profile.name)
-                .put("baseUrl", profile.baseUrl)
-                .put("cookie", org.viosonlee.piweb.api.SecureStore.encrypt(profile.cookie)),
-        )
+    for (entry in profiles) {
+        array.put(org.json.JSONObject()
+            .put("name", entry.name)
+            .put("baseUrl", entry.baseUrl)
+            .put("cookie", stored.getValue(entry.baseUrl)))
     }
-    prefs.edit().putString("profiles", array.toString()).apply()
-}
-
-private fun persistProfile(prefs: android.content.SharedPreferences, profile: ServerProfile) {
-    if (profile.cookie.isBlank() && !prefs.getString("cookie", "").isNullOrBlank()) return
-    prefs.edit()
-        .putString("name", profile.name)
-        .putString("baseUrl", profile.baseUrl)
-        .putString("cookie", org.viosonlee.piweb.api.SecureStore.encrypt(profile.cookie))
-        .apply()
+    val editor = prefs.edit().putString("profiles", array.toString())
+    if (selected == null) {
+        editor.remove("name").remove("baseUrl").remove("cookie")
+    } else {
+        editor.putString("name", selected.name)
+            .putString("baseUrl", selected.baseUrl)
+            .putString("cookie", stored.getValue(selected.baseUrl))
+    }
+    return editor.commit()
 }
 
 @Composable
 private fun SettingsScreen(
     initial: ServerProfile,
-    savedProfiles: List<ServerProfile>,
+    savedProfiles: List<SavedServerProfile>,
     authError: String?,
-    onSwitch: (ServerProfile) -> Unit,
-    onDelete: (ServerProfile) -> Unit,
+    busy: Boolean,
+    onSwitch: (SavedServerProfile) -> Unit,
+    onDelete: (SavedServerProfile) -> Unit,
     onSave: (ServerProfile) -> Unit,
 ) {
     var name by remember { mutableStateOf(initial.name) }
@@ -381,8 +401,16 @@ private fun SettingsScreen(
                         Text(saved.name.ifBlank { saved.baseUrl }, fontWeight = FontWeight.Bold)
                         Text(saved.baseUrl, fontSize = 12.sp)
                     }
-                    TextButton(onClick = { onSwitch(saved) }) { Text("连接") }
-                    TextButton(onClick = { onDelete(saved) }) { Text("删除") }
+                    if (saved.credential.canConnect) {
+                        TextButton(enabled = !busy, onClick = { onSwitch(saved) }) { Text("连接") }
+                    } else {
+                        TextButton(enabled = !busy, onClick = {
+                            name = saved.name
+                            baseUrl = saved.baseUrl
+                            cookie = ""
+                        }) { Text("重新认证") }
+                    }
+                    TextButton(enabled = !busy, onClick = { onDelete(saved) }) { Text("删除") }
                 }
             }
             HorizontalDivider()
@@ -418,7 +446,7 @@ private fun SettingsScreen(
                     ),
                 )
             },
-            enabled = isValidBaseUrl(normalizeBaseUrl(baseUrl, cookie)) && (normalizeCookie(cookie).isNotBlank() || normalizeCookie(baseUrl).isNotBlank()),
+            enabled = !busy && isValidBaseUrl(normalizeBaseUrl(baseUrl, cookie)) && (normalizeCookie(cookie).isNotBlank() || normalizeCookie(baseUrl).isNotBlank()),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("保存并连接") }
     }
@@ -426,36 +454,65 @@ private fun SettingsScreen(
 
 @Composable
 private fun ProjectsScreen(
+    gateway: PiWebClient,
     client: PiWebClient,
     serverName: String,
+    onSelectMachine: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWorkspace: (Project, Workspace) -> Unit,
     onOpenManage: () -> Unit,
 ) {
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val rows = remember { mutableStateListOf<Pair<Project, Workspace>>() }
-    var reloadKey by remember { mutableStateOf(0) }
+    var reloadKey by remember(gateway) { mutableStateOf(0) }
+    var machines by remember(gateway) { mutableStateOf<List<MachineInfo>>(emptyList()) }
+    var machineError by remember(gateway) { mutableStateOf(false) }
+    var menuOpen by remember(gateway) { mutableStateOf(false) }
+    val selectedId by rememberUpdatedState(client.defaultMachineId)
+    var loading by remember(client, reloadKey) { mutableStateOf(true) }
+    var error by remember(client, reloadKey) { mutableStateOf<String?>(null) }
+    var rows by remember(client, reloadKey) { mutableStateOf<List<Pair<Project, Workspace>>>(emptyList()) }
 
-    LaunchedEffect(client, reloadKey) {
-        loading = true
-        error = null
+    LaunchedEffect(gateway, reloadKey) {
+        machineError = false
         try {
-            rows.clear()
-            for (project in client.projects()) {
-                val workspaces = runCatching { client.workspaces(project.id) }.getOrDefault(emptyList())
-                if (workspaces.isEmpty()) {
-                    rows += project to Workspace(project.id, project.id, project.path, project.name, true)
-                } else {
-                    workspaces.forEach { rows += project to it }
-                }
+            val result = gateway.machines().filter { it.id.isNotBlank() }.distinctBy { it.id }
+            ensureActive()
+            machines = result
+            if (selectedId != LOCAL_MACHINE_ID && result.none { it.id == selectedId }) {
+                onSelectMachine(LOCAL_MACHINE_ID)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            machineError = true
+        }
+    }
+    LaunchedEffect(client, reloadKey) {
+        val loaded = mutableListOf<Pair<Project, Workspace>>()
+        try {
+            for (project in client.projects()) {
+                val workspaces = try {
+                    client.workspaces(project.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = "无法读取 ${project.name} 的工作区：${e.message}"
+                    continue
+                }
+                workspaces.forEach { loaded += project to it }
+            }
+            ensureActive()
+            rows = loaded
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            error = e.message
+            error = "连接错误：${e.message}"
         }
         loading = false
     }
 
+    val currentMachine = machines.firstOrNull { it.id == client.defaultMachineId }
+    val machineLabel = currentMachine?.name?.ifBlank { null }
+        ?: if (client.defaultMachineId == LOCAL_MACHINE_ID) "本机" else client.defaultMachineId
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -466,13 +523,32 @@ private fun ProjectsScreen(
             TextButton(onClick = onOpenManage) { Text("管理") }
             TextButton(onClick = onOpenSettings) { Text("设置") }
         }
+        Box {
+            TextButton(onClick = { menuOpen = true }) { Text("机器：$machineLabel ▾") }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                val localName = machines.firstOrNull { it.id == LOCAL_MACHINE_ID }?.name?.ifBlank { null }
+                DropdownMenuItem(
+                    text = { Text(localName ?: "本机") },
+                    onClick = { menuOpen = false; onSelectMachine(LOCAL_MACHINE_ID) },
+                )
+                machines.filter { it.id != LOCAL_MACHINE_ID }.forEach { machine ->
+                    DropdownMenuItem(
+                        text = { Text(machine.name.ifBlank { machine.id }) },
+                        onClick = { menuOpen = false; onSelectMachine(machine.id) },
+                    )
+                }
+            }
+        }
+        if (machineError) {
+            Text("无法读取机器列表，可点「刷新」重试。", color = MaterialTheme.colorScheme.error)
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            error != null -> Text("连接错误：$error", color = MaterialTheme.colorScheme.error)
-            rows.isEmpty() -> Text("没有项目，请在 Web 版添加。")
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.isEmpty() && error == null -> Text("这台机器没有项目或工作区。")
+            rows.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(rows) { (project, workspace) ->
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -579,19 +655,55 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     var thinkingLevels by remember { mutableStateOf<List<String>>(emptyList()) }
     var showThinking by remember { mutableStateOf(false) }
     var commands by remember { mutableStateOf<List<SlashCommandInfo>>(emptyList()) }
-    var pendingDialogs by remember { mutableStateOf<List<PendingDialogInfo>>(emptyList()) }
+    val dialogRequests = remember(client, session.id) { mutableSetOf<String>() }
     var askRequest by remember { mutableStateOf<AskRequestInfo?>(null) }
-    var commandSelect by remember { mutableStateOf<org.viosonlee.piweb.api.CommandResultInfo?>(null) }
+    var commandSelect by remember { mutableStateOf<CommandResultInfo?>(null) }
+    var treeSnapshot by remember(client, session.id) { mutableStateOf<SessionTreeSnapshot?>(null) }
+    var treeBusy by remember(client, session.id) { mutableStateOf(false) }
+    var treeError by remember(client, session.id) { mutableStateOf<String?>(null) }
+    var branchEpoch by remember(client, session.id) { mutableStateOf(0) }
+
+    fun refreshBranch() {
+        messages.clear()
+        askRequest = null
+        status = status.copy(pendingDialogs = emptyList())
+        branchEpoch++
+    }
+
+    fun applyCommandResult(result: CommandResultInfo) {
+        result.message?.takeIf { it.isNotBlank() }?.let { error = it }
+        when (result.type) {
+            "select" -> if (result.requestId != null) commandSelect = result
+            "tree" -> { treeError = null; treeSnapshot = result.tree }
+            else -> {
+                val next = result.session
+                if (next != null && next.id != session.id) onSwitchSession(next, result.promptDraft)
+                else result.promptDraft?.let { draft = it }
+            }
+        }
+    }
     var attachment by remember { mutableStateOf<PendingAttachment?>(null) }
+    val attachmentEpoch = remember { UiRequestEpoch() }
+    var attachmentReading by remember { mutableStateOf(false) }
+    var attachmentJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun cancelAttachmentRead() {
+        attachmentEpoch.advance()
+        attachmentJob?.cancel()
+        attachmentJob = null
+        attachmentReading = false
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pickAttachment = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                // 読み取りは IO スレッドで上限付きに行い、超過したら即座に打ち切る。
-                runCatching {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (uri != null && !sending) {
+            cancelAttachmentRead()
+            val ticket = attachmentEpoch.advance()
+            attachmentReading = true
+            attachmentJob = scope.launch {
+                try {
+                    // 読み取りは IO スレッドで上限付きに行う。
+                    val selected = withContext(Dispatchers.IO) {
                         val resolver = context.contentResolver
                         val mime = resolver.getType(uri) ?: "application/octet-stream"
                         val name = queryDisplayName(resolver, uri)
@@ -621,8 +733,17 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                             ),
                         )
                     }
-                }.onSuccess { attachment = it }
-                    .onFailure { error = it.message }
+                    if (attachmentEpoch.current(ticket)) attachment = selected
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (attachmentEpoch.current(ticket)) error = e.message
+                } finally {
+                    if (attachmentEpoch.current(ticket)) {
+                        attachmentReading = false
+                        attachmentJob = null
+                    }
+                }
             }
         }
     }
@@ -632,8 +753,20 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
         runCatching { thinkingLevels = client.chatThinkingLevels(session) }
         runCatching { commands = client.chatCommands(session) }
     }
-    LaunchedEffect(client, session.id, status.isStreaming) {
-        runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
+    // HTTP の応答は状態全体を上書きしない。ダイアログの一覧は snapshot / WS が管理する。
+    fun submitDialog(id: String, action: suspend () -> Unit) {
+        if (!dialogRequests.add(id)) return
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (status.pendingDialogs.any { it.dialogId == id }) error = e.message
+            } finally {
+                dialogRequests.remove(id)
+            }
+        }
     }
 
     fun applyEvent(event: JSONObject) {
@@ -663,9 +796,10 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     raw.optString("role") in setOf("user", "assistant", "toolResult")
                 ) askRequest = null
             }
-            "dialog.opened", "dialog.closed" -> scope.launch {
-                runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
+            "dialog.opened" -> event.optJSONObject("dialog")?.let {
+                status = status.openDialog(parsePendingDialog(it))
             }
+            "dialog.closed" -> status = status.closeDialog(event.optString("dialogId"))
             "assistant.delta" -> appendDelta(
                 messages, PartKind.TEXT, event.optString("text"),
                 event.optString("streamId").ifBlank { null },
@@ -709,19 +843,25 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     details.optJSONObject("ask")?.let { parseAskRequest(it) }?.let { askRequest = it }
                 }
             }
-            "status.update" -> status = PiWebClient.parseStatus(event.optJSONObject("status"))
+            "status.update" -> event.optJSONObject("status")?.let { status = PiWebClient.parseStatus(it) }
             "agent.start" -> status = status.copy(isStreaming = true)
             "agent.end" -> status = status.copy(isStreaming = false)
             "session.error" -> error = event.optString("message")
+            "session.tree.changed" -> {
+                if (!treeBusy) treeSnapshot = null
+                refreshBranch()
+            }
             else -> Unit
         }
     }
 
-    DisposableEffect(client, session.id) {
+    DisposableEffect(client, session.id, branchEpoch) {
         var socket: WebSocket? = null
         var disposed = false
         var generation = 0
         var attempt = 0
+        val attachedBranch = branchEpoch
+        fun attached() = !disposed && attachedBranch == branchEpoch
         // 状態機械: 接続確立 (onOpen) → スナップショット → バッファ対帳 → live。
         // ハンドシェイク完了前にスナップショットを取ると購読窓が開くため、順序を守る。
         // 世代番号で旧接続のコールバック・遅いスナップショットを無効化する。
@@ -729,18 +869,18 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             val gen = ++generation
             val buffered = mutableListOf<JSONObject>()
             var live = false
-            var reconnectScheduled = false
+            fun isCurrent() = attached() && gen == generation
 
+            // コールバックの到着順に Main で世代を確定し、切断後のイベントを破棄する。
             fun scheduleReconnect() {
-                if (disposed || reconnectScheduled || gen != generation) return
-                reconnectScheduled = true
+                if (!isCurrent()) return
+                val scheduledGeneration = ++generation
+                error = "连接断开，正在自动重连…"
+                val backoff = minOf(1000L * (1L shl minOf(attempt, 4)), 15000L)
+                attempt++
                 scope.launch {
-                    if (disposed || gen != generation) return@launch
-                    error = "连接断开，正在自动重连…"
-                    val backoff = minOf(1000L * (1L shl minOf(attempt, 4)), 15000L)
-                    attempt++
                     kotlinx.coroutines.delay(backoff)
-                    if (!disposed && gen == generation) connect()
+                    if (attached() && scheduledGeneration == generation) connect()
                 }
             }
 
@@ -748,7 +888,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 session,
                 onEvent = { event ->
                     scope.launch {
-                        if (disposed || gen != generation) return@launch
+                        if (!isCurrent()) return@launch
                         if (live) {
                             applyEvent(event)
                         } else if (buffered.size >= MAX_BUFFERED_EVENTS) {
@@ -760,16 +900,16 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                         }
                     }
                 },
-                onClosed = { scheduleReconnect() },
+                onClosed = { scope.launch { scheduleReconnect() } },
                 onOpen = {
                     scope.launch {
-                        if (disposed || gen != generation) return@launch
+                        if (!isCurrent()) return@launch
                         var synced = false
                         var tries = 0
-                        while (!synced && !disposed && gen == generation) {
+                        while (!synced && isCurrent()) {
                             try {
                                 val snapshot = client.transcriptSnapshot(session)
-                                if (disposed || gen != generation) return@launch
+                                if (!isCurrent()) return@launch
                                 messages.clear()
                                 messages += snapshot.messages
                                 snapshot.partial?.let { messages += it }
@@ -780,14 +920,14 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 live = true
                                 buffered.filter { it.optLong("seq", 0) > snapshot.seq }
                                     .sortedBy { it.optLong("seq", 0) }
-                                    .forEach { applyEvent(it) }
+                                    .forEach { if (isCurrent()) applyEvent(it) }
                                 buffered.clear()
                                 attempt = 0
                                 synced = true
-                                runCatching {
-                                    pendingDialogs = client.chatStatus(session).pendingDialogs
-                                }
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
+                                if (!isCurrent()) return@launch
                                 tries++
                                 if (tries >= 3) {
                                     error = "同步失败：${e.message}，正在重连…"
@@ -845,24 +985,20 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(messages) { message -> MessageBubble(message) }
+            items(messages) { message -> MessageBubble(message, client, session) }
         }
-        for (dialog in pendingDialogs) {
-            DialogCard(
-                dialog = dialog,
-                onAnswer = { value ->
-                    scope.launch {
-                        runCatching { client.chatAnswerDialog(session, dialog.dialogId, value) }.onFailure { error = it.message }
-                        runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
-                    }
-                },
-                onCancel = {
-                    scope.launch {
-                        runCatching { client.chatCancelDialog(session, dialog.dialogId) }.onFailure { error = it.message }
-                        runCatching { pendingDialogs = client.chatStatus(session).pendingDialogs }
-                    }
-                },
-            )
+        for (dialog in status.pendingDialogs) {
+            key(dialog.dialogId) {
+                DialogCard(
+                    dialog = dialog,
+                    onAnswer = { value ->
+                        submitDialog(dialog.dialogId) { client.chatAnswerDialog(session, dialog.dialogId, value) }
+                    },
+                    onCancel = {
+                        submitDialog(dialog.dialogId) { client.chatCancelDialog(session, dialog.dialogId) }
+                    },
+                )
+            }
         }
         askRequest?.let { ask ->
             AskCard(
@@ -901,16 +1037,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                         client.chatRespondToCommand(
                                             session, select.requestId!!, option.value,
                                         )
-                                    }.onSuccess { result ->
-                                        result.message?.takeIf { it.isNotBlank() }
-                                            ?.let { error = it }
-                                        if (result.session != null) {
-                                            onSwitchSession(result.session, result.promptDraft)
-                                        } else {
-                                            result.promptDraft?.takeIf { it.isNotBlank() }
-                                                ?.let { draft = it }
-                                        }
-                                    }.onFailure { error = it.message }
+                                    }.onSuccess(::applyCommandResult).onFailure { error = it.message }
                                 }
                             }) { Text(option.label) }
                         }
@@ -920,6 +1047,43 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     TextButton(onClick = { commandSelect = null }) { Text("取消") }
                 },
             )
+        }
+        treeSnapshot?.let { tree ->
+            SessionTreeDialog(tree, treeBusy, treeError, { if (!treeBusy) treeSnapshot = null }) { target, instructions, fork ->
+                if (!treeBusy) {
+                    treeBusy = true
+                    treeError = null
+                    scope.launch {
+                        try {
+                            if (fork) {
+                                val result = client.chatForkTree(session, target)
+                                if (!result.cancelled) {
+                                    val next = requireNotNull(result.session)
+                                    treeSnapshot = null
+                                    if (next.id != session.id) onSwitchSession(next, result.promptDraft)
+                                    else {
+                                        result.promptDraft?.let { draft = it }
+                                        refreshBranch()
+                                    }
+                                }
+                            } else {
+                                val result = client.chatNavigateTree(session, target, instructions)
+                                if (!result.cancelled) {
+                                    result.editorText?.let { draft = it }
+                                    treeSnapshot = null
+                                    refreshBranch()
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            treeError = e.message ?: "无法更新会话树"
+                        } finally {
+                            treeBusy = false
+                        }
+                    }
+                }
+            }
         }
         SlashCommandHints(
             query = draft,
@@ -962,7 +1126,10 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { attachment = null }) { Text("移除") }
+                TextButton(enabled = !sending, onClick = {
+                    cancelAttachmentRead()
+                    attachment = null
+                }) { Text("移除") }
             }
         }
         HorizontalDivider()
@@ -971,7 +1138,11 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(onClick = { pickAttachment.launch("*/*") }, enabled = !sending) { Text("附件") }
+            if (attachmentReading) {
+                TextButton(onClick = ::cancelAttachmentRead) { Text("取消读取") }
+            } else {
+                OutlinedButton(onClick = { pickAttachment.launch("*/*") }, enabled = !sending) { Text("附件") }
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
@@ -981,8 +1152,9 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 maxLines = 6,
             )
             Button(
-                enabled = (draft.isNotBlank() || attachment != null) && !sending,
+                enabled = (draft.isNotBlank() || attachment != null) && !sending && !attachmentReading,
                 onClick = {
+                    if (sending || attachmentReading) return@Button
                     val text = draft.trim()
                     val sentAttachment = attachment
                     if (text.startsWith("/") && sentAttachment != null) {
@@ -998,15 +1170,7 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                             when {
                                 text.startsWith("/") -> {
                                     val result = client.chatRunCommand(session, text)
-                                    result.message?.takeIf { it.isNotBlank() }?.let { error = it }
-                                    if (result.type == "select" && result.requestId != null) {
-                                        commandSelect = result
-                                    }
-                                    if (result.session != null) {
-                                        onSwitchSession(result.session, result.promptDraft)
-                                    } else {
-                                        result.promptDraft?.takeIf { it.isNotBlank() }?.let { draft = it }
-                                    }
+                                    applyCommandResult(result)
                                 }
                                 sentAttachment == null -> client.prompt(session, text)
                                 sentAttachment.isInlineImage -> client.prompt(
@@ -1139,10 +1303,9 @@ private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObjec
             messages.indexOfLast { it.entryId == entryId }
         } else {
             // entryId 無しの回显は直近の同ロール・同文行を正式行で置換する。
-            val text = parts.joinToString("") { it.text }
             val last = messages.lastOrNull()
             if (last != null && last.role == parsed.role && last.entryId == null &&
-                last.parts.joinToString("") { it.text } == text
+                last.parts == parts
             ) messages.lastIndex else -1
         }
         if (index >= 0) messages[index] = finished else messages += finished
@@ -1198,7 +1361,7 @@ private fun appendDelta(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(message: ChatMessage, client: PiWebClient, session: SessionInfo) {
     val isUser = message.role == "user"
     if (isUser) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1208,7 +1371,10 @@ private fun MessageBubble(message: ChatMessage) {
                 modifier = Modifier.fillMaxWidth(0.85f),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    for (part in message.parts) MarkdownText(part.text)
+                    for (part in message.parts) {
+                        if (part.kind == PartKind.IMAGE) SessionImagePart(client, session, part.image)
+                        else MarkdownText(part.text)
+                    }
                 }
             }
         }
@@ -1228,6 +1394,7 @@ private fun MessageBubble(message: ChatMessage) {
         )
         for (part in message.parts) {
             when (part.kind) {
+                PartKind.IMAGE -> SessionImagePart(client, session, part.image)
                 PartKind.THINKING -> Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     shape = RoundedCornerShape(12.dp),

@@ -29,15 +29,12 @@ import org.json.JSONObject
 import org.viosonlee.piweb.BuildConfig
 import java.io.File
 
-/** GitHub Releases から最新版を確認し、APK をダウンロードしてインストール画面を開く。 */
-private const val RELEASES_API =
-    "https://api.github.com/repos/viosonlee/pi-web-android/releases/latest"
-
 data class UpdateInfo(val tag: String, val versionCode: Int, val apkUrl: String, val notes: String)
 
 sealed interface UpdateResult {
     data class Available(val info: UpdateInfo) : UpdateResult
     data object UpToDate : UpdateResult
+    data object Disabled : UpdateResult
     /** actionable は「リリースはあるが壊れている」場合で、起動時に明示する。 */
     data class Failed(val reason: String, val actionable: Boolean = false) : UpdateResult
 }
@@ -46,10 +43,12 @@ sealed interface UpdateResult {
  * 更新確認。タグ解析不能・新版に APK 無し・空応答は「最新」と判定せず Failed にする。
  */
 suspend fun checkForUpdateResult(): UpdateResult = withContext(Dispatchers.IO) {
+    val feed = BuildConfig.UPDATE_FEED_URL
+    if (feed.isBlank()) return@withContext UpdateResult.Disabled
     runCatching {
-        val client = OkHttpClient()
+        val client = OkHttpClient.Builder().followSslRedirects(false).build()
         val request = Request.Builder()
-            .url(RELEASES_API)
+            .url(feed)
             .header("Accept", "application/vnd.github+json")
             .build()
         client.newCall(request).execute().use { response ->
@@ -75,8 +74,8 @@ suspend fun checkForUpdateResult(): UpdateResult = withContext(Dispatchers.IO) {
                         val asset = assets.getJSONObject(i)
                         if (asset.optString("name").endsWith(".apk")) {
                             apkUrl = asset.optString("browser_download_url")
-                                .ifBlank { null }
-                            break
+                                .takeIf { it.startsWith("https://") }
+                            if (apkUrl != null) break
                         }
                     }
                 }
@@ -98,7 +97,7 @@ suspend fun checkForUpdateResult(): UpdateResult = withContext(Dispatchers.IO) {
 
 private suspend fun downloadApk(context: Context, url: String, onProgress: (Float) -> Unit): File =
     withContext(Dispatchers.IO) {
-        val client = OkHttpClient()
+        val client = OkHttpClient.Builder().followSslRedirects(false).build()
         val request = Request.Builder().url(url).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("下载失败：HTTP ${response.code}")
@@ -149,7 +148,7 @@ fun AutoUpdateCheck() {
         when (val result = checkForUpdateResult()) {
             is UpdateResult.Available -> update = result.info
             is UpdateResult.Failed -> if (result.actionable) error = result.reason
-            UpdateResult.UpToDate -> Unit
+            UpdateResult.UpToDate, UpdateResult.Disabled -> Unit
         }
     }
 

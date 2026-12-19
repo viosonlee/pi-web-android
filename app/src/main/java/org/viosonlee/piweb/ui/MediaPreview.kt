@@ -16,11 +16,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -29,8 +27,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.filePreviewBytes
@@ -109,55 +108,38 @@ private fun decodeSampled(bytes: ByteArray): Bitmap? {
 @Composable
 fun PdfPreview(client: PiWebClient, projectId: String, workspaceId: String, path: String) {
     val context = LocalContext.current
-    var renderer by remember(path) { mutableStateOf<PdfRenderer?>(null) }
-    var tempFile by remember(path) { mutableStateOf<File?>(null) }
-    var pageCount by remember(path) { mutableStateOf(0) }
-    var error by remember(path) { mutableStateOf<String?>(null) }
-    var loading by remember(path) { mutableStateOf(true) }
+    var opened by remember(client, projectId, workspaceId, path) {
+        mutableStateOf<PdfPreviewResource<PdfRenderer>?>(null)
+    }
+    var pageCount by remember(client, projectId, workspaceId, path) { mutableStateOf(0) }
+    var error by remember(client, projectId, workspaceId, path) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(client, projectId, workspaceId, path) {
-        loading = true
-        error = null
         try {
-            val opened = withContext(Dispatchers.IO) {
-                val bytes = client.filePreviewBytes(projectId, workspaceId, path, MAX_PDF_BYTES)
-                val file = File.createTempFile("preview-", ".pdf", context.cacheDir)
-                var openedRenderer: PdfRenderer? = null
-                try {
-                    file.writeBytes(bytes)
-                    val descriptor =
-                        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                    openedRenderer = PdfRenderer(descriptor)
-                    // 取得中に画面を離れていたら、開いた資源を閉じてから中断する。
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    file to openedRenderer
-                } catch (e: Exception) {
-                    runCatching { openedRenderer?.close() }
-                    file.delete()
-                    throw e
-                }
+            withPdfPreviewResource(
+                io = Dispatchers.IO,
+                open = {
+                    val bytes = client.filePreviewBytes(projectId, workspaceId, path, MAX_PDF_BYTES)
+                    openPdfPreview(context.cacheDir, bytes)
+                },
+            ) { resource ->
+                pageCount = withContext(Dispatchers.IO) { resource.access { it.pageCount } }
+                opened = resource
+                // 画面のライフサイクルに合わせて所有権を維持する。
+                awaitCancellation()
             }
-            tempFile = opened.first
-            renderer = opened.second
-            pageCount = opened.second.pageCount
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "PDF 加载失败"
         }
-        loading = false
     }
 
-    // 画面を離れたら renderer と一時ファイルを必ず閉じる・消す。
-    DisposableEffect(path) {
-        onDispose {
-            runCatching { renderer?.close() }
-            tempFile?.delete()
-        }
-    }
-
+    val resource = opened
     when {
-        loading -> LoadingBox()
         error != null -> Text("错误：$error", modifier = Modifier.padding(16.dp))
-        renderer != null -> Column(modifier = Modifier.fillMaxSize()) {
+        resource == null -> LoadingBox()
+        else -> Column(modifier = Modifier.fillMaxSize()) {
             if (pageCount > MAX_PDF_PAGES) {
                 Text(
                     "共 $pageCount 页，仅预览前 $MAX_PDF_PAGES 页",
@@ -166,21 +148,52 @@ fun PdfPreview(client: PiWebClient, projectId: String, workspaceId: String, path
             }
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(minOf(pageCount, MAX_PDF_PAGES)) { index ->
-                    PdfPageImage(renderer!!, index)
+                    PdfPageImage(resource, index)
                 }
             }
         }
     }
 }
 
-/** 1 ページ分の遅延描画。PdfRenderer はスレッドセーフでないため直列化する。 */
+/** 生成途中の失敗と、PdfRenderer への FD 所有権移譲を分けて扱う。 */
+private fun openPdfPreview(cacheDir: File, bytes: ByteArray): PdfPreviewResource<PdfRenderer> {
+    val file = File.createTempFile("preview-", ".pdf", cacheDir)
+    try {
+        file.writeBytes(bytes)
+        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try {
+            PdfRenderer(descriptor)
+        } catch (failure: Throwable) {
+            runCatching { descriptor.close() }
+            throw failure
+        }
+        return PdfPreviewResource(renderer) {
+            try {
+                it.close()
+            } finally {
+                file.delete()
+            }
+        }
+    } catch (failure: Throwable) {
+        file.delete()
+        throw failure
+    }
+}
+
+private sealed interface PdfPageState {
+    object Loading : PdfPageState
+    object Failed : PdfPageState
+    data class Ready(val bitmap: Bitmap) : PdfPageState
+}
+
+/** 1 ページ分の遅延描画。資源の解放と描画を直列化する。 */
 @Composable
-private fun PdfPageImage(renderer: PdfRenderer, index: Int) {
-    val bitmap by produceState<Bitmap?>(null, renderer, index) {
-        var failed = false
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                synchronized(renderer) {
+private fun PdfPageImage(resource: PdfPreviewResource<PdfRenderer>, index: Int) {
+    var state by remember(resource, index) { mutableStateOf<PdfPageState>(PdfPageState.Loading) }
+    LaunchedEffect(resource, index) {
+        try {
+            val bitmap = withContext(Dispatchers.IO) {
+                resource.access { renderer ->
                     renderer.openPage(index).use { page ->
                         val width = PDF_PAGE_WIDTH
                         val height = minOf((page.height.toFloat() / page.width * width).toInt(), 4000)
@@ -191,21 +204,22 @@ private fun PdfPageImage(renderer: PdfRenderer, index: Int) {
                         bitmap
                     }
                 }
-            }.getOrElse { failed = true; null }
+            }
+            state = PdfPageState.Ready(bitmap)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            state = PdfPageState.Failed
         }
-        if (failed) value = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
-    val current = bitmap
-    if (current != null && current.width == 1 && current.height == 1) {
-        Text("本页渲染失败", modifier = Modifier.padding(24.dp))
-    } else if (current == null) {
-        Box(
+    when (val current = state) {
+        PdfPageState.Failed -> Text("本页渲染失败", modifier = Modifier.padding(24.dp))
+        PdfPageState.Loading -> Box(
             modifier = Modifier.fillMaxWidth().padding(24.dp),
             contentAlignment = Alignment.Center,
         ) { CircularProgressIndicator() }
-    } else {
-        Image(
-            bitmap = current.asImageBitmap(),
+        is PdfPageState.Ready -> Image(
+            bitmap = current.bitmap.asImageBitmap(),
             contentDescription = null,
             contentScale = ContentScale.FillWidth,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),

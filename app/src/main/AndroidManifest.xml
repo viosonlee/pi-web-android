@@ -6,7 +6,9 @@
 
     <application
         android:allowBackup="false"
-        android:label="PI WEB"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@drawable/ic_piweb"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
