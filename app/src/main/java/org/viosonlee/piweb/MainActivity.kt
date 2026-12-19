@@ -784,6 +784,9 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 buffered.clear()
                                 attempt = 0
                                 synced = true
+                                runCatching {
+                                    pendingDialogs = client.chatStatus(session).pendingDialogs
+                                }
                             } catch (e: Exception) {
                                 tries++
                                 if (tries >= 3) {
