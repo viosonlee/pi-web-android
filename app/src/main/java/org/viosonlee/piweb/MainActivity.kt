@@ -241,7 +241,7 @@ private fun loadAndMigrateProfiles(
     }
     val profile = ServerProfile(
         name = prefs.getString("name", "") ?: "",
-        baseUrl = prefs.getString("baseUrl", "") ?: "",
+        baseUrl = normalizeBaseUrl(prefs.getString("baseUrl", "") ?: "", ""),
         cookie = currentCookie,
     )
 
@@ -263,7 +263,7 @@ private fun loadAndMigrateProfiles(
                     if (authError == null) authError = e.message
                 }
                 entries += Triple(
-                    ServerProfile(o.optString("name"), o.optString("baseUrl"), cookie),
+                    ServerProfile(o.optString("name"), normalizeBaseUrl(o.optString("baseUrl"), ""), cookie),
                     rawCookie,
                     ok,
                 )
