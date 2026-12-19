@@ -1,5 +1,8 @@
 package org.viosonlee.piweb.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
