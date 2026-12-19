@@ -400,7 +400,7 @@ private fun SettingsScreen(
                     ),
                 )
             },
-            enabled = Regex("[0-9a-fA-F]{64}").containsMatchIn((cookie + baseUrl).replace(Regex("\\s+"), "")),
+            enabled = normalizeCookie(cookie).isNotBlank() || normalizeCookie(baseUrl).isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("保存并连接") }
     }
