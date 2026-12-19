@@ -172,6 +172,64 @@ class WorkspaceUploadUiTest {
         }
     }
 
+    @Test fun overwriteRequiresNewConfirmationAndOptionResetsForTheNextBatch() {
+        val one = registerDocuments()
+        val two = one.buildUpon().appendPath("two").build()
+        MockWebServer().use { server ->
+            val requests = CopyOnWriteArrayList<RecordedRequest>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests += request
+                    val path = request.requestUrl?.queryParameter("path")
+                    return when (request.method) {
+                        "PUT" -> MockResponse().setBody("""{"path":"$path","created":${path?.endsWith("two.bin") == true}}""")
+                        "GET" -> MockResponse().setBody("""{"path":"","entries":[],"truncated":false}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            showFiles(server, uploadsFolder = "Reports/Sub")
+            val launched = openPicker()
+            ui.runOnUiThread {
+                shadowOf(ui.activity).receiveResult(launched, Activity.RESULT_OK, Intent().apply {
+                    clipData = ClipData.newRawUri("fixtures", one).apply { addItem(ClipData.Item(two)) }
+                })
+            }
+            await("确认上传 2 个文件")
+            val overwrite = ui.onNode(hasText("允许覆盖本批同名文件") and isToggleable())
+            overwrite.assertIsOff().performClick()
+            assertTrue(requests.none { it.method == "PUT" })
+            ui.onNodeWithText("下一步").performClick()
+            await("确认允许覆盖")
+            ui.onNodeWithText("工作区内的目标目录：Reports/Sub").assertExists()
+            ui.onNodeWithText("本批 2 个文件；同名文件可能被替换。").assertExists()
+            ui.onNodeWithText("如果同名项是符号链接，可能覆盖同一工作区内其他目录中的文件。").assertExists()
+            assertTrue(requests.none { it.method == "PUT" })
+            ui.onNodeWithText("返回检查").performClick()
+            await("确认上传 2 个文件")
+            ui.onNodeWithText("确认允许覆盖").assertDoesNotExist()
+            assertTrue(requests.none { it.method == "PUT" })
+
+            ui.onNodeWithText("下一步").performClick()
+            ui.onNodeWithText("确认并上传").performClick()
+            await("上传结果")
+            assertEquals(2, ui.onAllNodesWithText("已保存").fetchSemanticsNodes().size)
+            val writes = requests.filter { it.method == "PUT" }
+            assertEquals(listOf("Reports/Sub/one.bin", "Reports/Sub/two.bin"), writes.map { it.requestUrl?.queryParameter("path") })
+            assertTrue(writes.all { it.requestUrl?.queryParameter("overwrite") == "true" })
+
+            ui.onNodeWithText("完成").performClick()
+            val next = openPicker()
+            ui.runOnUiThread { shadowOf(ui.activity).receiveResult(next, Activity.RESULT_OK, Intent().setData(one)) }
+            await("确认上传 1 个文件")
+            overwrite.assertIsOff()
+            ui.onNodeWithText("上传", substring = false).assertExists()
+            ui.onNodeWithText("取消", substring = false).performClick()
+            assertEquals(2, requests.count { it.method == "PUT" })
+            ui.runOnUiThread { ui.activity.setContent {} }
+        }
+    }
+
     private fun openPicker(): Intent {
         ui.onNodeWithContentDescription("新建").performClick()
         ui.onNodeWithText("上传文件").performClick()

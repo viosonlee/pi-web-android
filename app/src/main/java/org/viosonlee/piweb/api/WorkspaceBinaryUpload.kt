@@ -91,10 +91,10 @@ internal fun validateUploadDirectory(directory: String) {
 }
 
 internal fun binaryUploadRoute(
-    machineId: String, projectId: String, workspaceId: String, path: String, createDirs: Boolean,
+    machineId: String, projectId: String, workspaceId: String, path: String, createDirs: Boolean, overwrite: Boolean,
 ): String =
     "${machineWorkspacePath(machineId, projectId, workspaceId)}/file?path=" +
-        URLEncoder.encode(path, "UTF-8").replace("+", "%20") + "&createDirs=$createDirs&overwrite=false"
+        URLEncoder.encode(path, "UTF-8").replace("+", "%20") + "&createDirs=$createDirs&overwrite=$overwrite"
 
 /** 選択ファイルだけをストリームし、メモリーには一チャンクだけ置く。 */
 internal class WorkspaceUploadBody(

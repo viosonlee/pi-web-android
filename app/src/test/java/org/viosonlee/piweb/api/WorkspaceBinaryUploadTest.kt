@@ -44,7 +44,7 @@ class WorkspaceBinaryUploadTest {
             val sent = mutableListOf<WorkspaceUploadProgress>()
 
             val saved = client.uploadWorkspaceFile(
-                "p/1", "w 2", "folder", "file +.json", input.size.toLong(), false,
+                "p/1", "w 2", "folder", "file +.json", input.size.toLong(), false, false,
                 { ByteArrayInputStream(input) }, { sent += it },
             )
 
@@ -70,7 +70,7 @@ class WorkspaceBinaryUploadTest {
             server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"File already exists: old.bin"}"""))
             val client = gateway(server)
             val result = runCatching {
-                client.uploadWorkspaceFile("p", "w", "", "old.bin", null, false, { ByteArrayInputStream(byteArrayOf(1)) }, {})
+                client.uploadWorkspaceFile("p", "w", "", "old.bin", null, false, false, { ByteArrayInputStream(byteArrayOf(1)) }, {})
             }
             assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("未覆盖"))
             assertEquals(1, server.requestCount)
@@ -85,12 +85,42 @@ class WorkspaceBinaryUploadTest {
                 server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"$detail"}"""))
                 val error = runCatching {
                     gateway(server).uploadWorkspaceFile(
-                        "p", "w", "", "old.bin", null, true, { ByteArrayInputStream(byteArrayOf(1)) }, {},
+                        "p", "w", "", "old.bin", null, true, false, { ByteArrayInputStream(byteArrayOf(1)) }, {},
                     )
                 }.exceptionOrNull()
                 assertTrue(error is WorkspaceUploadUnconfirmed)
             }
             assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun onlyOptedInOverwriteAcceptsAFalseBooleanForTheExactRequestedPath() = runBlocking {
+        data class Fixture(val overwrite: Boolean, val reply: String, val accepted: Boolean)
+        val fixtures = listOf(
+            Fixture(false, """{"path":"reports/a.bin","created":false}""", false),
+            Fixture(true, """{"path":"reports/a.bin","created":false}""", true),
+            Fixture(true, """{"path":"reports/a.bin","created":true}""", true),
+            Fixture(true, """{"path":"reports/a.bin","created":"false"}""", false),
+            Fixture(true, """{"path":"reports/other.bin","created":false}""", false),
+            Fixture(true, """{"path":"reports/a.bin"}""", false),
+        )
+        MockWebServer().use { server ->
+            for (fixture in fixtures) {
+                server.enqueue(MockResponse().setBody(fixture.reply))
+                val result = runCatching {
+                    gateway(server).uploadWorkspaceFile(
+                        "p", "w", "reports", "a.bin", null, false, fixture.overwrite,
+                        { ByteArrayInputStream(byteArrayOf(1)) }, {},
+                    )
+                }
+                if (fixture.accepted) assertEquals("reports/a.bin", result.getOrThrow())
+                else assertTrue(result.exceptionOrNull() is WorkspaceUploadUnconfirmed)
+                val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals(fixture.overwrite.toString(), request.requestUrl?.queryParameter("overwrite"))
+                assertEquals("reports/a.bin", request.requestUrl?.queryParameter("path"))
+            }
+            assertEquals(fixtures.size, server.requestCount)
         }
     }
 
@@ -133,7 +163,7 @@ class WorkspaceBinaryUploadTest {
                 override fun close() { closed.countDown() }
             }
             val job = launch {
-                gateway(server).uploadWorkspaceFile("p", "w", "", "pending.bin", null, false, { source }, {})
+                gateway(server).uploadWorkspaceFile("p", "w", "", "pending.bin", null, false, false, { source }, {})
             }
             try {
                 assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })

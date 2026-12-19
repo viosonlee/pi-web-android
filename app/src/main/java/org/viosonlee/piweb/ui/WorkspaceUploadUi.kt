@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
@@ -49,6 +51,7 @@ import org.viosonlee.piweb.api.*
 
 private data class PickedUpload(val uri: Uri, val suggestedName: String, val size: Long?)
 private data class UploadReview(val directory: String, val files: List<PickedUpload>)
+private data class OverwriteUploadReview(val directory: String, val count: Int, val batch: WorkspaceUploadBatch)
 
 internal fun workspaceUploadSelection(uris: List<Uri>): List<Uri> =
     uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.distinct()
@@ -88,6 +91,7 @@ internal fun workspaceUploadControl(
     var pickerPreference by remember { mutableStateOf<String?>(null) }
     var readingMetadata by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<UploadReview?>(null) }
+    var overwriteReview by remember { mutableStateOf<OverwriteUploadReview?>(null) }
     var active by remember { mutableStateOf<WorkspaceUploadBatch?>(null) }
     var running by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
@@ -124,16 +128,37 @@ internal fun workspaceUploadControl(
         }
     }
 
+    fun startBatch(batch: WorkspaceUploadBatch, directory: String) {
+        if (active != null || !scope.isActive) return
+        review = null
+        overwriteReview = null
+        notice = null
+        active = batch
+        running = true
+        cancelling = false
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                batch.run()
+            } finally {
+                running = false
+                transferJob = null
+                if (scope.isActive) refresh(directory)
+            }
+        }
+        transferJob = job.takeIf { it.isActive }
+    }
+
     review?.let { selected ->
         var names by remember(selected) { mutableStateOf(selected.files.map(PickedUpload::suggestedName)) }
         var directory by remember(selected) { mutableStateOf(selected.directory) }
         var createDirs by remember(selected) { mutableStateOf(true) }
+        var overwrite by remember(selected) { mutableStateOf(false) }
         val destination = runCatching {
             normalizeUploadReviewDirectory(directory).also { uploadBatchDestinations(it, names) }
         }
         val destinationError = destination.exceptionOrNull()
         val confirmedDirectory = destination.getOrNull()
-        AlertDialog(
+        if (overwriteReview == null) AlertDialog(
             onDismissRequest = { review = null },
             title = { Text("确认上传 ${selected.files.size} 个文件") },
             text = {
@@ -148,8 +173,9 @@ internal fun workspaceUploadControl(
                                     val actual = confirmedDirectory?.let {
                                         if (it.isEmpty()) "工作区根目录" else it
                                     }
-                                    Text(actual?.let { "实际目录：$it；不覆盖同名文件" }
-                                        ?: "工作区相对路径，留空为根目录；不覆盖同名文件")
+                                    val mode = if (overwrite) "覆盖同名文件需再次确认" else "不覆盖同名文件"
+                                    Text(actual?.let { "实际目录：$it；$mode" }
+                                        ?: "工作区相对路径，留空为根目录；$mode")
                                 },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -164,6 +190,17 @@ internal fun workspaceUploadControl(
                             ) {
                                 Checkbox(checked = createDirs, onCheckedChange = null)
                                 Text("创建缺少的目录")
+                            }
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                                    value = overwrite, role = Role.Checkbox, onValueChange = { overwrite = it },
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = overwrite, onCheckedChange = null)
+                                Text("允许覆盖本批同名文件")
                             }
                         }
                         itemsIndexed(selected.files) { i, file ->
@@ -182,32 +219,45 @@ internal fun workspaceUploadControl(
             },
             confirmButton = {
                 Button(enabled = confirmedDirectory != null, onClick = {
-                    if (active == null && confirmedDirectory != null) {
+                    if (review === selected && active == null && overwriteReview == null &&
+                        confirmedDirectory != null && scope.isActive) {
                         val batch = WorkspaceUploadBatch(client, projectId, workspaceId, confirmedDirectory,
                             selected.files.mapIndexed { i, file ->
                                 WorkspaceUploadSource(names[i].trim(), file.size) {
                                     resolver.openInputStream(file.uri) ?: throw java.io.IOException("无法打开所选文件")
                                 }
-                            }, createDirs = createDirs)
-                        review = null
-                        notice = null
-                        active = batch
-                        running = true
-                        cancelling = false
-                        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            try {
-                                batch.run()
-                            } finally {
-                                running = false
-                                transferJob = null
-                                if (scope.isActive) refresh(confirmedDirectory)
-                            }
-                        }
-                        transferJob = job.takeIf { it.isActive }
+                            }, createDirs = createDirs, overwrite = overwrite)
+                        if (overwrite) overwriteReview = OverwriteUploadReview(confirmedDirectory, selected.files.size, batch)
+                        else startBatch(batch, confirmedDirectory)
                     }
-                }) { Text("上传") }
+                }) { Text(if (overwrite) "下一步" else "上传") }
             },
             dismissButton = { TextButton(onClick = { review = null }) { Text("取消") } },
+        )
+    }
+    overwriteReview?.let { pending ->
+        fun returnToReview() {
+            if (overwriteReview === pending) overwriteReview = null
+        }
+        AlertDialog(
+            onDismissRequest = ::returnToReview,
+            title = { Text("确认允许覆盖") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("工作区内的目标目录：${pending.directory.ifEmpty { "工作区根目录" }}")
+                    Text("本批 ${pending.count} 个文件；同名文件可能被替换。")
+                    Text("如果同名项是符号链接，可能覆盖同一工作区内其他目录中的文件。")
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (overwriteReview === pending) startBatch(pending.batch, pending.directory)
+                }) { Text("确认并上传") }
+            },
+            dismissButton = { TextButton(onClick = ::returnToReview) { Text("返回检查") } },
         )
     }
     active?.let { batch ->
@@ -260,7 +310,7 @@ internal fun workspaceUploadControl(
         )
     }
 
-    val canChoose = !pickerPending && !readingMetadata && review == null && active == null
+    val canChoose = !pickerPending && !readingMetadata && review == null && overwriteReview == null && active == null
     val pickerNotice = if (readingMetadata) "正在读取上传设置和所选文件…" else notice
     return WorkspaceUploadControl(canChoose, pickerNotice) {
         if (canChoose) {

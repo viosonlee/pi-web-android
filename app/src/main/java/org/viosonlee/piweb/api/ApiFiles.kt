@@ -155,7 +155,7 @@ suspend fun PiWebClient.writeFile(
     )
 }
 
-/** 上流と同じ単一 PUT。ファイルは置換しない。フォルダーの作成は確認済みバッチの指定に従う。 */
+/** 上流と同じ単一 PUT。ファイルの置換とフォルダー作成は確認済みバッチの指定に従う。 */
 internal suspend fun PiWebClient.uploadWorkspaceFile(
     projectId: String,
     workspaceId: String,
@@ -163,12 +163,15 @@ internal suspend fun PiWebClient.uploadWorkspaceFile(
     fileName: String,
     size: Long?,
     createDirs: Boolean,
+    overwrite: Boolean,
     open: () -> InputStream,
     onProgress: (WorkspaceUploadProgress) -> Unit,
 ): String {
     val path = uploadDestination(directory, fileName)
     val body = WorkspaceUploadBody(size, open, onProgress)
-    val call = newWorkspaceUploadCall(binaryUploadRoute(defaultMachineId, projectId, workspaceId, path, createDirs), body)
+    val call = newWorkspaceUploadCall(
+        binaryUploadRoute(defaultMachineId, projectId, workspaceId, path, createDirs, overwrite), body,
+    )
     return suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation {
             call.cancel()
@@ -202,7 +205,10 @@ internal suspend fun PiWebClient.uploadWorkspaceFile(
                         } catch (e: Exception) {
                             throw WorkspaceUploadUnconfirmed(e)
                         }
-                        if (reply.opt("path") != path || reply.opt("created") != true) throw WorkspaceUploadUnconfirmed()
+                        val created = reply.opt("created") as? Boolean
+                        if (reply.opt("path") != path || created == null || (!created && !overwrite)) {
+                            throw WorkspaceUploadUnconfirmed()
+                        }
                         path
                     }
                 }
