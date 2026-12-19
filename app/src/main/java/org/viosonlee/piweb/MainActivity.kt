@@ -395,7 +395,7 @@ private fun SettingsScreen(
                     ServerProfile(
                         name.trim(),
                         normalizeBaseUrl(baseUrl, cookie),
-                        normalizeCookie(cookie + baseUrl),
+                        normalizeCookie(cookie).ifBlank { normalizeCookie(baseUrl) },
                     ),
                 )
             },
