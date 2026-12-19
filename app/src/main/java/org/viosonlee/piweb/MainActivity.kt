@@ -105,7 +105,7 @@ import org.viosonlee.piweb.ui.TerminalScreen
 import org.viosonlee.piweb.ui.ThinkingLevelPickerDialog
 
 /** Accepts an entry link, a bare token, or a full pi_auth cookie; returns the Cookie header value. */
-private fun normalizeCookie(input: String): String {
+internal fun normalizeCookie(input: String): String {
     // 貼り付け時の改行・空白混入に耐えるよう、空白を除去してから令牌を探す
     val compact = input.replace(Regex("\\s+"), "")
     val named = Regex("(?<![A-Za-z0-9_])pi_auth=([0-9a-fA-F]{64})(?![0-9a-fA-F])").find(compact)?.groupValues?.get(1)
@@ -113,17 +113,19 @@ private fun normalizeCookie(input: String): String {
     return if (token != null) "pi_auth=$token" else ""
 }
 
-/** If the auth field holds an entry link and the URL field is empty, derive the base URL from it. */
-private fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
-    val compact = baseUrl.replace(Regex("\\s+"), "")
-    val authCompact = authInput.replace(Regex("\\s+"), "")
-    val authOrigin = Regex("https?://[^/?#]+").find(authCompact)?.value
-    // 認証欄に完全な入口リンク（origin+令牌）がある場合、令牌を旧サーバーへ送らないよう
-    // その origin を優先する。
-    if (authOrigin != null && normalizeCookie(authCompact).isNotBlank()) return authOrigin
-    val origin = Regex("https?://[^/?#]+").find(compact)?.value
-    if (origin != null) return origin
-    return authOrigin ?: compact.trimEnd('/')
+/** A token-bearing link owns its destination. Never fall back to the previous server for a malformed link. */
+internal fun normalizeBaseUrl(baseUrl: String, authInput: String): String {
+    val auth = authInput.replace(Regex("\\s+"), "")
+    val link = Regex("https?://", RegexOption.IGNORE_CASE)
+    val useAuth = auth.contains("://") && normalizeCookie(auth).isNotBlank()
+    val source = if (useAuth) auth else baseUrl.trim()
+    if (link.findAll(source).count() != 1) return ""
+    val url = source.substring(link.find(source)!!.range.first).toHttpUrlOrNull() ?: return ""
+    if (url.username.isNotEmpty() || url.password.isNotEmpty()) return ""
+    // A gateway entry path may itself contain the secret. Preserve only explicit, token-free base paths.
+    val base = url.newBuilder().query(null).fragment(null)
+    if (useAuth || normalizeCookie(source).isNotEmpty()) base.encodedPath("/")
+    return base.build().toString().trimEnd('/')
 }
 
 private fun isValidBaseUrl(url: String): Boolean {
@@ -648,7 +650,6 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     var error by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf(initialDraft) }
     var sending by remember { mutableStateOf(false) }
-    var watermark by remember { mutableStateOf(0L) }
     val listState = rememberLazyListState()
     var models by remember { mutableStateOf<List<ModelInfo>>(emptyList()) }
     var showModels by remember { mutableStateOf(false) }
@@ -770,9 +771,6 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
     }
 
     fun applyEvent(event: JSONObject) {
-        val seq = event.optLong("seq", 0)
-        if (seq in 1..watermark) return
-        if (seq > watermark) watermark = seq
         when (event.optString("type")) {
             "message.append", "assistant.start" -> {
                 event.optJSONObject("message")?.let { raw ->
@@ -867,9 +865,8 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
         // 世代番号で旧接続のコールバック・遅いスナップショットを無効化する。
         fun connect() {
             val gen = ++generation
-            val buffered = mutableListOf<JSONObject>()
-            var live = false
             fun isCurrent() = attached() && gen == generation
+            val replay = SessionReplay(MAX_BUFFERED_EVENTS) { if (isCurrent()) applyEvent(it) }
 
             // コールバックの到着順に Main で世代を確定し、切断後のイベントを破棄する。
             fun scheduleReconnect() {
@@ -889,14 +886,10 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                 onEvent = { event ->
                     scope.launch {
                         if (!isCurrent()) return@launch
-                        if (live) {
-                            applyEvent(event)
-                        } else if (buffered.size >= MAX_BUFFERED_EVENTS) {
+                        if (!replay.receive(event)) {
                             // バッファ上限超過: 取りこぼしを黙認せず再同期する。
                             socket?.close(1011, "buffer overflow")
                             scheduleReconnect()
-                        } else {
-                            buffered += event
                         }
                     }
                 },
@@ -915,13 +908,8 @@ private fun ChatScreen(client: PiWebClient, session: SessionInfo, onBack: () -> 
                                 snapshot.partial?.let { messages += it }
                                 askRequest = snapshot.ask
                                 status = snapshot.status
-                                watermark = snapshot.seq
                                 error = null
-                                live = true
-                                buffered.filter { it.optLong("seq", 0) > snapshot.seq }
-                                    .sortedBy { it.optLong("seq", 0) }
-                                    .forEach { if (isCurrent()) applyEvent(it) }
-                                buffered.clear()
+                                replay.join(snapshot.seq)
                                 attempt = 0
                                 synced = true
                             } catch (e: CancellationException) {
@@ -1268,7 +1256,7 @@ private fun queryDisplayName(
  * assistant は streamId 一致行を置換（無ければ末尾の assistant 行）、
  * toolResult は toolCallId 一致行を置換する。空の最終形は途中行を取り除く。
  */
-private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObject) {
+internal fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObject) {
     val streamId = raw.optString("streamId").ifBlank { null }
     val parsed = PiWebClient.parseMessage(raw)
     if (parsed.role == "toolResult") {
@@ -1321,7 +1309,7 @@ private fun applyFinalMessage(messages: MutableList<ChatMessage>, raw: JSONObjec
     if (index >= 0) messages[index] = finished else messages += finished
 }
 
-private fun appendDelta(
+internal fun appendDelta(
     messages: MutableList<ChatMessage>,
     kind: PartKind,
     text: String,

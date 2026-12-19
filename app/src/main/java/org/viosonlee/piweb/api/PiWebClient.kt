@@ -10,6 +10,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -111,21 +113,36 @@ class PiWebClient private constructor(
         path: String,
         onMessage: (String) -> Unit,
         onClosed: (String) -> Unit,
+        onOpen: () -> Unit = {},
     ): WebSocket {
         val request = Request.Builder().url(wsUrl(path)).apply {
             if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
         }.build()
         return http.newWebSocket(request, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) = onMessage(text)
+            private val closed = AtomicBoolean()
+
+            private fun finish(reason: String) {
+                if (closed.compareAndSet(false, true)) onClosed(reason)
+            }
+
+            override fun onOpen(webSocket: WebSocket, response: Response) = onOpen()
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!closed.get()) onMessage(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-                onClosed(t.message ?: "WebSocket 错误")
+                finish(t.message ?: "WebSocket 错误")
+
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
-                onClosed("closed:$code")
+                webSocket.close(1000, null)
+                finish(reason.ifBlank { "连接已关闭 ($code)" })
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
-                onClosed(reason.ifBlank { "连接已关闭 ($code)" })
+                finish(reason.ifBlank { "连接已关闭 ($code)" })
         })
     }
 
@@ -262,34 +279,13 @@ class PiWebClient private constructor(
         onClosed: (String) -> Unit,
         onOpen: () -> Unit = {},
     ): WebSocket {
-        val wsBase = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
-        val url = "$wsBase/${machineSessionPath(machineId, session.id)}/events" +
-            "?cwd=${enc(session.cwd)}&media=reference"
-        val request = Request.Builder().url(url).apply {
-            if (profile.cookie.isNotBlank()) header("Cookie", profile.cookie)
-        }.build()
-        return http.newWebSocket(request, object : WebSocketListener() {
-            // ハンドシェイク完了の通知。購読開始はここからで、呼び出し側は
-            // これを受けてからスナップショットを取り、購読窓を閉じる。
-            override fun onOpen(webSocket: WebSocket, response: Response) = onOpen()
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { onEvent(JSONObject(text)) }
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                onClosed(t.message ?: "WebSocket 错误")
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
-                onClosed("closed:$code")
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onClosed(reason.ifBlank { "连接已关闭 ($code)" })
-            }
-        })
+        return newWebSocket(
+            path = "${machineSessionPath(machineId, session.id)}/events" +
+                "?cwd=${enc(session.cwd)}&media=reference",
+            onOpen = onOpen,
+            onMessage = { text -> runCatching { JSONObject(text) }.getOrNull()?.let(onEvent) },
+            onClosed = onClosed,
+        )
     }
 
     companion object {

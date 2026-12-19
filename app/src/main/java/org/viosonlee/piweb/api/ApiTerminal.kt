@@ -161,14 +161,16 @@ class TerminalConnection internal constructor(
 
     fun sendInput(data: String): Boolean {
         if (data.isEmpty()) return false
-        // チャネル上限 64KiB/フレームのため分割する（上流 terminalInputFrames 相当）。
-        var rest = data
-        while (rest.isNotEmpty()) {
-            var cut = minOf(16_384, rest.length)
-            if (cut < rest.length && rest[cut - 1].isHighSurrogate()) cut -= 1
-            val chunk = rest.take(cut)
-            rest = rest.drop(cut)
+        // Each UTF-16 unit takes at most six JSON bytes (a Unicode escape).
+        // Leave space for both the input object and the outer channel envelope.
+        val chunkSize = (64 * 1024 - 128) / 6
+        var start = 0
+        while (start < data.length) {
+            var end = minOf(start + chunkSize, data.length)
+            if (end < data.length && data[end - 1].isHighSurrogate()) end--
+            val chunk = data.substring(start, end)
             if (!sendData(JSONObject().put("type", "input").put("data", chunk))) return false
+            start = end
         }
         return true
     }
