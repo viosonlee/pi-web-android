@@ -341,10 +341,12 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             },
         )
         Screen.Manage -> ManageScreen(client = gateway, projectClient = client, onBack = { screen = Screen.Projects })
-        is Screen.Files -> FilesScreen(
-            client = client, project = current.project, workspace = current.workspace,
-            onBack = { screen = Screen.Sessions(current.project, current.workspace) },
-        )
+        is Screen.Files -> SourceHighlightScope(client) {
+            FilesScreen(
+                client = client, project = current.project, workspace = current.workspace,
+                onBack = { screen = Screen.Sessions(current.project, current.workspace) },
+            )
+        }
         is Screen.Git -> org.viosonlee.piweb.ui.WorkspaceGitScreen(
             client = client, project = current.project, workspace = current.workspace,
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
@@ -375,15 +377,17 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 CompletionWatch(context, CompletionTarget(profile.baseUrl, machineId, current.project.id,
                     current.workspace.id, current.session.cwd, current.session.id))
             }
-            ChatScreen(
-                workspace = current.workspace,
-                watch = watch,
-                client = client,
-                session = current.session,
-                initialDraft = current.initialDraft,
-                onBack = { screen = Screen.Sessions(current.project, current.workspace) },
-                onSwitchSession = { s2, d -> screen = Screen.Chat(s2, current.project, current.workspace, d ?: "") },
-            )
+            SourceHighlightScope(client) {
+                ChatScreen(
+                    workspace = current.workspace,
+                    watch = watch,
+                    client = client,
+                    session = current.session,
+                    initialDraft = current.initialDraft,
+                    onBack = { screen = Screen.Sessions(current.project, current.workspace) },
+                    onSwitchSession = { s2, d -> screen = Screen.Chat(s2, current.project, current.workspace, d ?: "") },
+                )
+            }
         }
     }
 }

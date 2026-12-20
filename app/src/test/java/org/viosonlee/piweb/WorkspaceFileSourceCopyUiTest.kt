@@ -3,6 +3,9 @@ package org.viosonlee.piweb
 import android.content.ClipboardManager
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -28,7 +31,11 @@ import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.Project
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.api.Workspace
+import org.viosonlee.piweb.ui.CodeHighlighter
 import org.viosonlee.piweb.ui.FilesScreen
+import org.viosonlee.piweb.ui.LocalCodeHighlighter
+import org.viosonlee.piweb.ui.SyntaxStyleKind
+import org.viosonlee.piweb.ui.SyntaxStyleSpan
 import org.viosonlee.piweb.ui.PiWebTheme
 
 @RunWith(RobolectricTestRunner::class)
@@ -37,11 +44,19 @@ import org.viosonlee.piweb.ui.PiWebTheme
 class WorkspaceFileSourceCopyUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
-    @Test fun copiesCompleteFileSourceVerbatimButDoesNotOfferCopyForTruncatedPreview() {
+    @Test fun highlightsCompleteSourceWithoutChangingCopyButDoesNotHighlightTruncatedPreview() {
         val full = "  // 原文 \r\n\tval value = \"雪\"  \r\n\r\n"
         val partial = "truncated preview — not the original"
         val fullName = "complete.kt"
         val partialName = "partial.txt"
+        val folder = "Source"
+        val keyword = full.indexOf("val")
+        val style = SyntaxStyleSpan(keyword, keyword + 3, SyntaxStyleKind.KEYWORD)
+        val highlights = CopyOnWriteArrayList<Triple<String, String?, String?>>()
+        val highlighter = CodeHighlighter { source, language, basename ->
+            highlights.add(Triple(source, language, basename))
+            listOf(style)
+        }
         val prefix = "/api/machines/far/projects/p/workspaces/w"
         val requests = CopyOnWriteArrayList<RecordedRequest>()
         MockWebServer().use { server ->
@@ -51,13 +66,18 @@ class WorkspaceFileSourceCopyUiTest {
                     val url = request.requestUrl
                     return when {
                         request.method != "GET" -> MockResponse().setResponseCode(405)
-                        url?.encodedPath == "$prefix/tree" && url.queryParameter("path") == "" ->
-                            MockResponse().setBody(
-                                """{"path":"","entries":[{"name":"$fullName","path":"$fullName","type":"file"},{"name":"$partialName","path":"$partialName","type":"file"}],"truncated":false}""",
+                        url?.encodedPath == "$prefix/tree" -> when (url.queryParameter("path")) {
+                            "" -> MockResponse().setBody(
+                                """{"path":"","entries":[{"name":"$folder","path":"$folder","type":"directory"}]}""",
                             )
+                            folder -> MockResponse().setBody(
+                                """{"path":"$folder","entries":[{"name":"$fullName","path":"$folder/$fullName","type":"file"},{"name":"$partialName","path":"$folder/$partialName","type":"file"}],"truncated":false}""",
+                            )
+                            else -> MockResponse().setResponseCode(404)
+                        }
                         url?.encodedPath == "$prefix/file" -> when (url.queryParameter("path")) {
-                            fullName -> fixtureContent(fullName, full, truncated = false)
-                            partialName -> fixtureContent(partialName, partial, truncated = true)
+                            "$folder/$fullName" -> fixtureContent("$folder/$fullName", full, truncated = false)
+                            "$folder/$partialName" -> fixtureContent("$folder/$partialName", partial, truncated = true)
                             else -> MockResponse().setResponseCode(404)
                         }
                         else -> MockResponse().setResponseCode(404)
@@ -69,14 +89,28 @@ class WorkspaceFileSourceCopyUiTest {
             ui.runOnUiThread {
                 ui.activity.setContent {
                     PiWebTheme { Surface {
-                        FilesScreen(client, Project("p", "文件测试", "/repo"), Workspace("w", "p", "/repo", "main", true)) {}
+                        CompositionLocalProvider(LocalCodeHighlighter provides highlighter) {
+                            FilesScreen(client, Project("p", "文件测试", "/repo"), Workspace("w", "p", "/repo", "main", true)) {}
+                        }
                     } }
                 }
             }
             try {
+                await(folder)
+                ui.onNodeWithText(folder).performClick()
                 await(fullName)
                 ui.onNodeWithText(fullName).performClick()
                 await("复制原文")
+                ui.waitUntil(7000) {
+                    ui.onAllNodesWithText(full).fetchSemanticsNodes().any { node ->
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { rendered ->
+                            rendered.text == full && rendered.spanStyles.any { span ->
+                                span.start == style.start && span.end == style.end
+                            }
+                        }
+                    }
+                }
+                assertEquals(listOf(Triple(full, "kotlin", fullName)), highlights.toList())
                 ui.onNodeWithText("复制原文").assertIsDisplayed().performClick()
                 assertClipboard(full)
                 ui.onNodeWithContentDescription("返回").performClick()
@@ -88,8 +122,9 @@ class WorkspaceFileSourceCopyUiTest {
                 ui.onNodeWithText("复制原文").assertDoesNotExist()
                 ui.onNodeWithText("编辑").assertDoesNotExist()
                 assertClipboard(full)
+                assertEquals(listOf(Triple(full, "kotlin", fullName)), highlights.toList())
                 assertEquals(
-                    listOf(fullName, partialName),
+                    listOf("$folder/$fullName", "$folder/$partialName"),
                     requests.filter { it.requestUrl?.encodedPath == "$prefix/file" }
                         .map { it.requestUrl?.queryParameter("path") },
                 )
@@ -102,6 +137,7 @@ class WorkspaceFileSourceCopyUiTest {
 
     private fun fixtureContent(path: String, text: String, truncated: Boolean) = MockResponse().setBody(
         JSONObject().put("path", path).put("content", text).put("truncated", truncated).put("binary", false)
+            .put("language", "kotlin")
             .put("size", text.encodeToByteArray().size + (if (truncated) 1024 else 0))
             .put("modifiedAt", "2026-12-20T00:00:00.000Z").toString(),
     )

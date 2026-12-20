@@ -5,8 +5,10 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONArray
@@ -29,8 +32,12 @@ import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.ui.MarkdownText
+import org.viosonlee.piweb.ui.CodeHighlighter
+import org.viosonlee.piweb.ui.LocalCodeHighlighter
 import org.viosonlee.piweb.ui.PiWebTheme
 import org.viosonlee.piweb.ui.RawSourceClipboardAction
+import org.viosonlee.piweb.ui.SyntaxStyleKind
+import org.viosonlee.piweb.ui.SyntaxStyleSpan
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w320dp-h640dp-mdpi")
@@ -62,6 +69,33 @@ class MarkdownCodeSourceUiTest {
             assertEquals("/api/machines/far/sessions/s/messages",
                 server.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.encodedPath)
             ui.runOnUiThread { ui.activity.setContent {} }
+        }
+    }
+
+    @Test fun finishingAFenceAppliesNativeHighlightsWithoutChangingSource() {
+        val body = "val 猫 = 1"
+        val open = "```kotlin\n$body"
+        val markdown = mutableStateOf(open)
+        val requests = CopyOnWriteArrayList<Triple<String, String?, String?>>()
+        val fake = CodeHighlighter { source, language, basename ->
+            requests += Triple(source, language, basename)
+            listOf(SyntaxStyleSpan(0, 3, SyntaxStyleKind.KEYWORD))
+        }
+        ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface {
+            CompositionLocalProvider(LocalCodeHighlighter provides fake) { MarkdownText(markdown.value) }
+        } } } }
+        ui.onNodeWithText(body).assertIsDisplayed()
+        assertTrue(requests.isEmpty())
+        ui.runOnIdle { markdown.value = "$open\n```" }
+        ui.waitUntil(5000) {
+            ui.onNodeWithText(body).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text)
+                ?.singleOrNull()?.spanStyles?.any { it.start == 0 && it.end == 3 } == true
+        }
+        assertEquals(listOf(Triple(body, "kotlin", null)), requests)
+        ui.onNodeWithText("复制代码").performClick()
+        ui.runOnIdle {
+            assertEquals(body, ui.activity.getSystemService(ClipboardManager::class.java)
+                ?.primaryClip?.getItemAt(0)?.text.toString())
         }
     }
 

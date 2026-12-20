@@ -507,7 +507,7 @@ private fun FileEditor(
                     .horizontalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text,
+                    highlightedSource(text, initial.language, path.substringAfterLast('/'), enabled = !previewOnly),
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                 )

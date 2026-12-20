@@ -143,7 +143,8 @@ private fun MarkdownCodeSource(block: MarkdownSourceBlock.Fence) {
             }
         }
         Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp)) {
-            Text(block.source, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            Text(highlightedSource(block.source, block.language, enabled = block.closed),
+                fontFamily = FontFamily.Monospace, fontSize = 13.sp)
         }
     }
 }
