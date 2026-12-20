@@ -67,15 +67,17 @@ private sealed interface FileDialog {
 }
 
 @Composable
-fun FilesScreen(
+internal fun FilesScreen(
     client: PiWebClient,
     project: Project,
     workspace: Workspace,
+    initialLocation: RememberedFileLocation? = null,
+    onLocationChanged: (RememberedFileLocation) -> Unit = {},
     onBack: () -> Unit,
 ) {
     // A reused composition must not retain the previous workspace folder or preview.
     key(client, project.id, workspace.id, workspace.path) {
-        WorkspaceFilesScreen(client, project, workspace, onBack)
+        WorkspaceFilesScreen(client, project, workspace, initialLocation, onLocationChanged, onBack)
     }
 }
 
@@ -84,10 +86,14 @@ private fun WorkspaceFilesScreen(
     client: PiWebClient,
     project: Project,
     workspace: Workspace,
+    initialLocation: RememberedFileLocation?,
+    onLocationChanged: (RememberedFileLocation) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var currentPath by remember { mutableStateOf("") }
+    val validatedLocation = remember(initialLocation) { initialLocation?.let { rememberedFileLocation(it.directory, it.preview) } }
+    var currentPath by remember { mutableStateOf(validatedLocation?.directory.orEmpty()) }
+    var pendingLocation by remember { mutableStateOf(validatedLocation?.takeIf { it.preview != null }) }
     var tree by remember { mutableStateOf<FileTree?>(null) }
     val directoryTree = tree?.takeIf { it.path == currentPath }
     var loading by remember { mutableStateOf(true) }
@@ -109,6 +115,7 @@ private fun WorkspaceFilesScreen(
     }
 
     fun abandonOpen() {
+        pendingLocation = null
         openEpoch.advance()
         openJob?.cancel()
         openJob = null
@@ -133,13 +140,15 @@ private fun WorkspaceFilesScreen(
         dialog = next
     }
 
-    fun openWorkspaceFile(path: String, revealUploaded: Boolean = false) {
+    fun openWorkspaceFile(path: String, revealUploaded: Boolean = false, restoring: Boolean = false) {
         abandonOpen()
         val token = openEpoch.token()
         error = null
         openJob = scope.launch {
             try {
-                val content = client.readFile(project.id, workspace.id, path, requireExactPath = revealUploaded)
+                val content = client.readFile(project.id, workspace.id, path,
+                    requireExactPath = revealUploaded || restoring,
+                    exactPreviewError = if (restoring) "无法恢复上次的文件" else "无法打开上传结果")
                 if (!openEpoch.current(token)) return@launch
                 if (revealUploaded && workspaceAudioMime(path) != null) {
                     audioEntry = FileEntry(path.substringAfterLast('/'), path, "file", content.size, content.modifiedAt)
@@ -151,6 +160,8 @@ private fun WorkspaceFilesScreen(
                 throw e
             } catch (e: Exception) {
                 if (openEpoch.current(token)) error = e.message
+            } finally {
+                if (openEpoch.current(token)) openJob = null
             }
         }
     }
@@ -183,7 +194,8 @@ private fun WorkspaceFilesScreen(
         loading = true
         treeError = null
         try {
-            val result = client.fileTree(project.id, workspace.id, requestedPath)
+            val result = client.fileTree(project.id, workspace.id, requestedPath,
+                requireExactDirectory = pendingLocation?.directory == requestedPath)
             if (requestedPath == currentPath && requestedReload == reloadKey) {
                 if (result.path == requestedPath) tree = result
                 else {
@@ -201,6 +213,20 @@ private fun WorkspaceFilesScreen(
         }
         if (requestedPath == currentPath && requestedReload == reloadKey) loading = false
     }
+
+    LaunchedEffect(pendingLocation, directoryTree, loading, currentPath) {
+        val restore = pendingLocation ?: return@LaunchedEffect
+        if (loading || restore.directory != currentPath) return@LaunchedEffect
+        val listing = directoryTree ?: return@LaunchedEffect
+        pendingLocation = null
+        val candidate = restore.regularFileForRestore(listing) ?: return@LaunchedEffect
+        if (workspaceAudioMime(candidate.path) == null) openWorkspaceFile(candidate.path, restoring = true)
+    }
+
+    val confirmedLocation = if (!loading && openJob?.isActive != true && pendingLocation == null && directoryTree != null) {
+        rememberedFileLocation(currentPath, openFilePath?.takeIf { opened -> openFile?.path == opened })
+    } else null
+    androidx.compose.runtime.SideEffect { confirmedLocation?.let(onLocationChanged) }
 
     fun runAction(action: suspend () -> Unit) {
         scope.launch {

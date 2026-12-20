@@ -13,13 +13,16 @@ internal data class MachineNavigationSelection(
     val landing: NavigationLanding,
     val session: String? = null,
     val terminal: String? = null,
+    val files: RememberedFileLocation? = null,
 ) {
     internal val valid: Boolean
         get() = validNavigationId(machine) && validNavigationId(project) && validNavigationId(workspace) &&
             (if (landing == NavigationLanding.Chat) session?.let {
                 validNavigationId(it) && !it.startsWith("creating:")
             } == true else session == null) &&
-            (terminal == null || (landing == NavigationLanding.Terminal && validNavigationId(terminal)))
+            (terminal == null || (landing == NavigationLanding.Terminal && validNavigationId(terminal))) &&
+            (files == null || (landing == NavigationLanding.Files &&
+                rememberedFileLocation(files.directory, files.preview) == files))
 }
 
 /** Task-scoped value for saved instance state. It does not select a server or authorize remote I/O. */
@@ -53,6 +56,8 @@ internal class MachineNavigationMemory private constructor(
                 .apply {
                     if (item.session != null) put("session", item.session)
                     if (item.terminal != null) put("terminal", item.terminal)
+                    if (item.files != null) put("files", JSONObject().put("directory", item.files.directory)
+                        .apply { if (item.files.preview != null) put("preview", item.files.preview) })
                 })
         }
         return JSONObject().put("version", 1).put("connection", owner.toString()).put("rows", rows).toString()
@@ -79,9 +84,17 @@ internal class MachineNavigationMemory private constructor(
                 val page = NavigationLanding.entries.singleOrNull { it.name == kind } ?: return null
                 val session = if (r.has("session")) r.opt("session") as? String ?: return null else null
                 val terminal = if (r.has("terminal")) r.opt("terminal") as? String ?: return null else null
-                val required = 4 + if (session != null) 1 else 0
-                if (r.length() != required + if (terminal != null) 1 else 0) return null
-                val item = MachineNavigationSelection(machine, project, workspace, page, session, terminal)
+                val files = if (r.has("files")) {
+                    val file = r.optJSONObject("files") ?: return null
+                    val directory = file.opt("directory") as? String ?: return null
+                    val preview = if (file.has("preview")) file.opt("preview") as? String ?: return null else null
+                    if (file.length() != (if (preview == null) 1 else 2)) return null
+                    rememberedFileLocation(directory, preview) ?: return null
+                } else null
+                val required = 4 + (if (session != null) 1 else 0) + (if (terminal != null) 1 else 0) +
+                    (if (files != null) 1 else 0)
+                if (r.length() != required) return null
+                val item = MachineNavigationSelection(machine, project, workspace, page, session, terminal, files)
                 if (!item.valid || next.put(machine, item) != null) return null
             }
             return MachineNavigationMemory(known.owner, next)

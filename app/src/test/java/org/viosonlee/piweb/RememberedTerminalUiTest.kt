@@ -100,7 +100,10 @@ class RememberedTerminalUiTest {
                 }
             }
             val prefs = ui.activity.getSharedPreferences("servers", android.content.Context.MODE_PRIVATE)
+            val updates = ui.activity.applicationContext.getSharedPreferences("updates", android.content.Context.MODE_PRIVATE)
             try {
+                // Make this Activity fixture fully local; update checks have their own tests.
+                assertTrue(updates.edit().clear().putString("url", "").commit())
                 assertTrue(prefs.edit().clear().putString("baseUrl", server.url("/").toString().trimEnd('/'))
                     .putString("cookie", "pi_auth=fixture")
                     .putString("readingIncarnation", java.util.UUID.randomUUID().toString()).commit())
@@ -119,17 +122,31 @@ class RememberedTerminalUiTest {
                 assertEquals(listOf("other"), ids.toList())
                 ui.onNodeWithContentDescription("切换终端").performClick()
                 ui.onNodeWithText("指定终端").performClick()
-                ui.waitUntil(8000) { ids == listOf("other", "target") }
+                ui.waitUntil(8000) {
+                    ids == listOf("other", "target") &&
+                        ui.onAllNodesWithText("已连接").fetchSemanticsNodes().isNotEmpty()
+                }
+                ui.onNodeWithText("指定终端").assertIsDisplayed()
                 ui.waitForIdle()
 
                 ui.activityRule.scenario.recreate()
-                ui.waitUntil(8000) { ids.size >= 3 }
+                try {
+                    ui.waitUntil(10000) {
+                        // Synchronize the recreated Compose UI even before the socket records its open.
+                        val ready = ui.onAllNodesWithText("已连接").fetchSemanticsNodes().isNotEmpty()
+                        ready && ids.size >= 3
+                    }
+                } catch (error: ComposeTimeoutException) {
+                    throw AssertionError("Restoring selected terminal did not connect: paths=$paths ids=$ids root=" +
+                        ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 5), error)
+                }
                 assertEquals(listOf("other", "target", "target"), ids.toList())
                 assertTrue(paths.none { it.endsWith("/terminal.create") })
             } finally {
                 ui.runOnUiThread { ui.activity.setContent {} }
                 ui.waitForIdle()
                 prefs.edit().clear().commit()
+                updates.edit().clear().commit()
             }
         }
     }

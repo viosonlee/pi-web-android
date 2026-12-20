@@ -174,7 +174,10 @@ private sealed interface Screen {
         val session: SessionInfo, val project: Project, val workspace: Workspace,
         val initialDraft: String = "", val catalogSession: Boolean = true,
     ) : Screen
-    data class Files(val project: Project, val workspace: Workspace) : Screen
+    data class Files(
+        val project: Project, val workspace: Workspace,
+        val initialLocation: RememberedFileLocation? = null, val latestLocation: RememberedFileLocation? = initialLocation,
+    ) : Screen
     data class Git(val project: Project, val workspace: Workspace) : Screen
     data class Terminal(
         val project: Project, val workspace: Workspace,
@@ -317,7 +320,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                         screen = when (result.landing) {
                             NavigationLanding.Sessions -> Screen.Sessions(result.project, result.workspace)
                             NavigationLanding.Chat -> Screen.Chat(checkNotNull(result.session), result.project, result.workspace)
-                            NavigationLanding.Files -> Screen.Files(result.project, result.workspace)
+                            NavigationLanding.Files -> Screen.Files(result.project, result.workspace, initialLocation = result.files)
                             NavigationLanding.Terminal -> {
                                 val terminal = result.terminalId
                                 if (terminal == null) {
@@ -354,21 +357,28 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         }
     }
 
-    val rememberedRoute = when (val current = screen) {
+    fun recordNavigation(owner: java.util.UUID?, selection: MachineNavigationSelection) {
+        if (owner == null || selectedProfile?.readingIncarnation != owner || currentGateway !== gateway ||
+            machineId != selection.machine || client.defaultMachineId != selection.machine) return
+        val currentRecord = NavigationTaskRegistry.decode(navigationState) ?: NavigationTaskRegistry.empty()
+        val updated = currentRecord.remember(owner, selection).encode()
+        if (updated != navigationState) navigationState = updated
+    }
+
+    val renderedScreen = screen
+    val rememberedRoute = when (val current = renderedScreen) {
         is Screen.Sessions -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Sessions)
         is Screen.Chat -> if (current.catalogSession) MachineNavigationSelection(machineId, current.project.id,
             current.workspace.id, NavigationLanding.Chat, current.session.id) else null
-        is Screen.Files -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Files)
+        is Screen.Files -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id,
+            NavigationLanding.Files, files = current.latestLocation)
         is Screen.Terminal -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id,
             NavigationLanding.Terminal, terminal = current.lastTerminal)
         is Screen.Git -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Git)
         else -> null
     }
     SideEffect {
-        if (rememberedRoute != null && navigationOwner != null && machineId == client.defaultMachineId) {
-            val updated = navigation.remember(navigationOwner, rememberedRoute).encode()
-            if (updated != navigationState) navigationState = updated
-        }
+        if (rememberedRoute != null && screen == renderedScreen) recordNavigation(navigationOwner, rememberedRoute)
     }
 
     var updates by remember { mutableStateOf<UpdateMode?>(UpdateMode.Startup) }
@@ -520,6 +530,18 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         is Screen.Files -> SourceHighlightScope(client) {
             FilesScreen(
                 client = client, project = current.project, workspace = current.workspace,
+                initialLocation = current.initialLocation,
+                onLocationChanged = { location ->
+                    val owner = screen as? Screen.Files
+                    if (owner != null && owner.project.id == current.project.id && owner.workspace.id == current.workspace.id &&
+                        currentGateway === gateway && selectedProfile?.readingIncarnation == navigationOwner &&
+                        machineId == client.defaultMachineId && owner.latestLocation != location) {
+                        screen = owner.copy(latestLocation = location)
+                        recordNavigation(navigationOwner, MachineNavigationSelection(
+                            machineId, owner.project.id, owner.workspace.id, NavigationLanding.Files, files = location,
+                        ))
+                    }
+                },
                 onBack = { screen = Screen.Sessions(current.project, current.workspace) },
             )
         }
@@ -535,7 +557,14 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             onTerminalSelected = { terminal ->
                 val owner = screen as? Screen.Terminal
                 if (owner != null && owner.project.id == current.project.id && owner.workspace.id == current.workspace.id &&
-                    machineId == client.defaultMachineId) screen = owner.copy(lastTerminal = terminal)
+                    currentGateway === gateway && selectedProfile?.readingIncarnation == navigationOwner &&
+                    machineId == client.defaultMachineId) {
+                    screen = owner.copy(lastTerminal = terminal)
+                    // Saved-state capture is not guaranteed to wait for the next recomposition.
+                    recordNavigation(navigationOwner, MachineNavigationSelection(
+                        machineId, owner.project.id, owner.workspace.id, NavigationLanding.Terminal, terminal = terminal,
+                    ))
+                }
             },
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
         )

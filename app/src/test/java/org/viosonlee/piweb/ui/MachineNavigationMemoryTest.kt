@@ -56,4 +56,13 @@ class MachineNavigationMemoryTest {
         assertSame(valid, valid.remember(a, terminal.copy(terminal = "..")))
         assertSame(valid, valid.remember(a, terminal.copy(session = "not-a-terminal-id")))
     }
+
+    @Test fun verifiedFileHintsOnlyBelongToTheSavedFilesSurface() {
+        val file = checkNotNull(rememberedFileLocation("目录", "目录/readme.md"))
+        val selection = MachineNavigationSelection("far", "p", "w", NavigationLanding.Files, files = file)
+        val saved = blank().remember(a, selection)
+        assertEquals(selection, MachineNavigationMemory.decode(saved.encode(), a)?.latest(a, "far"))
+        assertSame(saved, saved.remember(a, selection.copy(landing = NavigationLanding.Git)))
+        assertSame(saved, saved.remember(a, selection.copy(files = RememberedFileLocation("dir", "elsewhere/f"))))
+    }
 }

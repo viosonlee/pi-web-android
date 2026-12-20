@@ -58,6 +58,7 @@ suspend fun PiWebClient.fileTree(
     workspaceId: String,
     path: String = "",
     machineId: String = defaultMachineId,
+    requireExactDirectory: Boolean = false,
 ): FileTree {
     val root = JSONObject(
         rawRequest(
@@ -65,6 +66,9 @@ suspend fun PiWebClient.fileTree(
             "${workspacePrefix(projectId, workspaceId, machineId)}/tree?path=${enc(path)}&metadata=full",
         ),
     )
+    if (requireExactDirectory && root.opt("path") != path) {
+        throw PiWebException("服务器未返回预期的目录")
+    }
     val array = root.optJSONArray("entries")
     val entries = if (array == null) {
         emptyList()
@@ -73,8 +77,10 @@ suspend fun PiWebClient.fileTree(
             val o = array.getJSONObject(i)
             FileEntry(
                 name = o.optString("name"),
-                path = o.optString("path"),
-                type = o.optString("type", "file"),
+                path = if (requireExactDirectory) (o.opt("path") as? String).orEmpty()
+                    else o.optString("path"),
+                type = if (requireExactDirectory) (o.opt("type") as? String).orEmpty()
+                    else o.optString("type", "file"),
                 size = if (o.has("size") && !o.isNull("size")) o.optLong("size") else null,
                 modifiedAt = o.optString("modifiedAt").ifBlank { null },
             )
@@ -97,9 +103,10 @@ suspend fun PiWebClient.readFile(
     path: String,
     machineId: String = defaultMachineId,
     requireExactPath: Boolean = false,
+    exactPreviewError: String = "无法打开上传结果",
 ): FileContent {
     val route = "${workspacePrefix(projectId, workspaceId, machineId)}/file?path=${enc(path)}"
-    val o = if (requireExactPath) readConfirmedUploadPreview(route, path) else JSONObject(rawRequest("GET", route))
+    val o = if (requireExactPath) readConfirmedFilePreview(route, path, exactPreviewError) else JSONObject(rawRequest("GET", route))
     return FileContent(
         path = o.optString("path", path),
         language = o.optString("language").ifBlank { null },
@@ -116,7 +123,7 @@ suspend fun PiWebClient.readFile(
 // The pinned server reads at most 512 KiB before encoding it as JSON; allow for six-byte escapes.
 private const val MAX_CONFIRMED_UPLOAD_PREVIEW_JSON = 4L * 1024 * 1024
 
-private suspend fun PiWebClient.readConfirmedUploadPreview(route: String, expectedPath: String): JSONObject =
+private suspend fun PiWebClient.readConfirmedFilePreview(route: String, expectedPath: String, problem: String): JSONObject =
     suspendCancellableCoroutine { result ->
         val call = newScopedReadCall(route, "GET")
         result.invokeOnCancellation { call.cancel() }
@@ -128,12 +135,12 @@ private suspend fun PiWebClient.readConfirmedUploadPreview(route: String, expect
             override fun onResponse(call: Call, response: Response) {
                 result.resumeWith(runCatching {
                     response.use {
-                        if (!it.isSuccessful) throw PiWebException("无法打开上传结果（HTTP ${it.code}）")
+                        if (!it.isSuccessful) throw PiWebException("$problem（HTTP ${it.code}）")
                         val bytes = it.peekBody(MAX_CONFIRMED_UPLOAD_PREVIEW_JSON + 1).bytes()
                         if (bytes.size > MAX_CONFIRMED_UPLOAD_PREVIEW_JSON) throw PiWebException("文件预览回执过大")
-                        JSONObject(bytes.decodeToString()).also { reply ->
+                        JSONObject(bytes.decodeToString(throwOnInvalidSequence = true)).also { reply ->
                             if ((reply.opt("path") as? String) != expectedPath) {
-                                throw PiWebException("服务器未返回预期的文件路径，无法打开上传结果")
+                                throw PiWebException("服务器未返回预期的文件路径，$problem")
                             }
                         }
                     }
