@@ -13,12 +13,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.SourceRenderer
-import org.viosonlee.piweb.api.SourceRendererEligibility
+import org.viosonlee.piweb.api.SourceRendererEligibilityCache
 import org.viosonlee.piweb.api.sourceRendererAvailability
 
 internal val LocalCodeHighlighter = staticCompositionLocalOf<CodeHighlighter?> { null }
@@ -29,20 +26,11 @@ internal fun SourceHighlightScope(client: PiWebClient, content: @Composable () -
     val context = LocalContext.current
     val highlighter = remember(client, context) {
         val engine = OfflineCodeHighlighter(context)
-        val availabilityLock = Mutex()
-        var eligible: Boolean? = null
+        val availability = SourceRendererEligibilityCache {
+            client.sourceRendererAvailability()[SourceRenderer.HIGHLIGHT]
+        }
         CodeHighlighter { source, language, basename ->
-            val supported = availabilityLock.withLock {
-                eligible ?: try {
-                    (client.sourceRendererAvailability()[SourceRenderer.HIGHLIGHT] is SourceRendererEligibility.Eligible)
-                        .also { eligible = it }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false.also { eligible = it }
-                }
-            }
-            if (supported) engine.highlight(source, language, basename) else null
+            if (availability.isEligible()) engine.highlight(source, language, basename) else null
         }
     }
     CompositionLocalProvider(LocalCodeHighlighter provides highlighter, content = content)

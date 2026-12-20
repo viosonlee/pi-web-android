@@ -123,5 +123,5 @@ class SourceRendererManifestFetchTest {
         """{"lifecycleVersion":2,"terminalMode":"recovery-disabled","plugins":[${plugins.joinToString(",")}]}"""
 
     private fun plugin(id: String, machineSpecific: Boolean = false, module: String = "/still-not-an-endpoint") =
-        """{"id":"$id","machineSpecific":$machineSpecific,"source":"bundled","scope":"bundled","moduleUrl":"$module"}"""
+        """{"id":"$id","machineSpecific":$machineSpecific,"source":"bundled","scope":"bundled","module":"$module"}"""
 }

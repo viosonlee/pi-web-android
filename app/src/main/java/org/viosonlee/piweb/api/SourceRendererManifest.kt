@@ -36,7 +36,7 @@ private const val LIFECYCLE_VERSION = 2
 private val pluginIdPattern = Regex("[a-z][a-z0-9.-]*")
 
 /**
- * Understand the v2 lifecycle metadata without inspecting or using module URLs.
+ * Check the v2 declaration shape without interpreting or storing module references.
  * Normal mode requires the same Terminal declaration shape as Web, but cannot
  * establish Web's browser activation; this parser never opens Terminal.
  */
@@ -54,6 +54,8 @@ internal fun parseSourceRendererManifest(machineId: String, root: JSONObject): S
     for (i in 0 until plugins.length()) {
         val row = plugins.optJSONObject(i) ?: return null
         val id = row.opt("id") as? String ?: return null
+        // Web rejects the whole manifest if any declaration omits this required field.
+        if ((row.opt("module") as? String).isNullOrEmpty()) return null
         if (!pluginIdPattern.matches(id) || !seen.add(id)) return null
         val machineSpecific = if (row.has("machineSpecific")) row.opt("machineSpecific") as? Boolean ?: return null else false
         val bundled = row.opt("source") == "bundled" && row.opt("scope") == "bundled"

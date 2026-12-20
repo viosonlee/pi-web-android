@@ -93,13 +93,22 @@ class SourceRendererManifestTest {
     @Test fun inspectsOnlyDeclarationMetadataAndDoesNotUseCatalogEnabledFlag() {
         val absentFlag = plugin("mermaid").apply { remove("machineSpecific") }
         val withOpaqueField = JSONObject(absentFlag.toString())
-            .put("module", JSONObject().put("not", "an artifact URL"))
+            .put("module", "/unused/different-reference.js")
             .put("enabled", false)
         val local = manifest("local", withOpaqueField)
         assertEquals(manifest("local", absentFlag), local)
         // A disabled browser-only plugin in the actual upstream manifest is omitted, not a disabled row.
         assertEquals(Eligible(GATEWAY), resolveSourceRenderer(MERMAID, "local", local))
         assertEquals(RawOnly(NOT_PUBLISHED), resolveSourceRenderer(MERMAID, "local", manifest("local")))
+    }
+
+    @Test fun requiresOpaqueModuleStringOnEveryDeclarationWithoutUsingItsValue() {
+        for (value in listOf(null, JSONObject.NULL, "", JSONObject(), 1, true)) {
+            val damaged = plugin("other").apply { put("module", value) }
+            assertNull(parseSourceRendererManifest("local", root(plugin("code-highlight"), damaged)))
+            val damagedRenderer = plugin("code-highlight").apply { put("module", value) }
+            assertNull(parseSourceRendererManifest("local", root(damagedRenderer)))
+        }
     }
 
     private fun manifest(machine: String, vararg rows: JSONObject): SourceRendererManifest =
@@ -111,6 +120,6 @@ class SourceRendererManifestTest {
         .put("plugins", JSONArray(rows.toList()))
 
     private fun plugin(id: String, specific: Boolean = false, bundled: Boolean = true): JSONObject =
-        JSONObject().put("id", id).put("machineSpecific", specific)
+        JSONObject().put("id", id).put("machineSpecific", specific).put("module", "/unused.js")
             .put("source", if (bundled) "bundled" else "local").put("scope", if (bundled) "bundled" else "local")
 }
