@@ -23,6 +23,13 @@ import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.ServerProfile
 import org.viosonlee.piweb.api.SessionInfo
 import org.viosonlee.piweb.ui.PiWebTheme
+import org.viosonlee.piweb.ui.BookmarkScope
+import org.viosonlee.piweb.ui.BookmarkDiskRead
+import org.viosonlee.piweb.ui.ReadingBookmark
+import org.viosonlee.piweb.ui.TranscriptBookmarkDisk
+import org.viosonlee.piweb.ui.bookmarkEntryKey
+import org.viosonlee.piweb.ui.bookmarkOffsetUnits
+import org.viosonlee.piweb.ui.bookmarkStorageKey
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -272,10 +279,149 @@ class TranscriptJumpUiTest {
         }
     }
 
-    private fun open(server: MockWebServer, archived: Boolean) {
+    @Test fun archivedChatReopensAtTheSameCommittedRowAndOffset() = withBookmarkFixture { server, requests, binding, disk ->
+        open(server, true)
+        waitVisible("历史-49")
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(6)
+        val row = ui.onNodeWithText("历史-15")
+        val baseline = row.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        ui.runOnUiThread { ui.activity.setContent {} }
+        ui.waitForIdle()
+        val entry = checkNotNull(bookmarkEntryKey(binding, "user", "e15"))
+        assertTrue(disk.store(binding, ReadingBookmark.Anchor(entry, checkNotNull(bookmarkOffsetUnits(8f)))))
+        open(server, true, binding)
+        waitVisible("历史-15")
+        ui.waitUntil(5000) {
+            row.isDisplayed() && kotlin.math.abs(row.fetchSemanticsNode().boundsInRoot.top - (baseline - 8f)) <= 2f
+        }
+        assertEquals(baseline - 8f, row.fetchSemanticsNode().boundsInRoot.top, 2f)
+        assertFalse(ui.onNodeWithText("历史-49").isDisplayed())
+        assertEquals(listOf(null, null), requests.map { it.requestUrl?.queryParameter("before") })
+    }
+
+    @Test fun missingCommittedAnchorDoesNotFetchOrOverwriteUntilExplicitJump() = withBookmarkFixture(initialStart = 0) { server, requests, binding, disk ->
+        val original = ReadingBookmark.Anchor(checkNotNull(bookmarkEntryKey(binding, "user", "e999")), 0)
+        assertTrue(disk.store(binding, original))
+        open(server, true, binding)
+        waitVisible("历史-0")
+        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
+        assertEquals(original, savedMark(disk, binding))
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(15)
+        ui.onNodeWithText("历史-15").assertIsDisplayed()
+        ui.mainClock.advanceTimeBy(600)
+        ui.waitForIdle()
+        assertEquals(original, savedMark(disk, binding))
+        jumpLatest()
+        waitVisible("历史-49")
+        ui.mainClock.advanceTimeBy(600)
+        ui.waitUntil(5000) { savedMark(disk, binding) == ReadingBookmark.Bottom }
+        assertEquals(listOf(null), requests.map { it.requestUrl?.queryParameter("before") })
+    }
+
+    @Test fun olderBookmarkFollowsOnlyAdjacentCursorsAndStopsAtMatch() = withBookmarkFixture(
+        initialStart = 100, total = 140,
+        older = { cursor ->
+            when (cursor) {
+                100 -> MockResponse().setBody(page(50, 100, 140).toString())
+                50 -> MockResponse().setBody(page(0, 50, 140).toString())
+                else -> MockResponse().setResponseCode(404)
+            }
+        },
+    ) { server, requests, binding, disk ->
+        val mark = ReadingBookmark.Anchor(checkNotNull(bookmarkEntryKey(binding, "user", "e44")), 0)
+        assertTrue(disk.store(binding, mark))
+        open(server, true, binding)
+        waitVisible("历史-44")
+        assertFalse(ui.onNodeWithText("历史-139").isDisplayed())
+        assertEquals(listOf(null, "100", "50"), requests.map { it.requestUrl?.queryParameter("before") })
+        assertEquals(mark, savedMark(disk, binding))
+    }
+
+    @Test fun veryOldBookmarkKeepsSeekingPastTheFourthPage() = withBookmarkFixture(
+        initialStart = 500, total = 530,
+        older = { cursor ->
+            if (cursor in 100..500 && cursor % 100 == 0) {
+                MockResponse().setBody(page(cursor - 100, cursor, 530).toString())
+            } else MockResponse().setResponseCode(404)
+        },
+    ) { server, requests, binding, disk ->
+        val mark = ReadingBookmark.Anchor(checkNotNull(bookmarkEntryKey(binding, "user", "e44")), 0)
+        assertTrue(disk.store(binding, mark))
+        open(server, true, binding)
+        waitVisible("历史-44")
+        assertEquals(listOf(null, "500", "400", "300", "200", "100"),
+            requests.map { it.requestUrl?.queryParameter("before") })
+    }
+
+    @Test fun explicitLatestCancelsPendingBookmarkPageWithoutWaitingForItsResponse() {
+        val release = CountDownLatch(1)
+        try {
+            withBookmarkFixture(initialStart = 100, total = 140, older = { cursor ->
+                if (cursor == 100 && release.await(20, TimeUnit.SECONDS)) {
+                    MockResponse().setBody(page(50, 100, 140).toString())
+                } else MockResponse().setResponseCode(404)
+            }) { server, requests, binding, disk ->
+                try {
+                    val mark = ReadingBookmark.Anchor(checkNotNull(bookmarkEntryKey(binding, "user", "e60")), 0)
+                    assertTrue(disk.store(binding, mark))
+                    open(server, true, binding)
+                    waitVisible("历史-100")
+                    ui.waitUntil(8000) { requests.any { it.requestUrl?.queryParameter("before") == "100" } }
+                    jumpLatest()
+                    waitVisible("历史-139")
+                    release.countDown()
+                    ui.mainClock.advanceTimeBy(600)
+                    ui.waitUntil(5000) { savedMark(disk, binding) == ReadingBookmark.Bottom }
+                    ui.onNodeWithText("历史-139").assertIsDisplayed()
+                    assertFalse(ui.onNodeWithText("历史-60").isDisplayed())
+                    assertEquals(listOf(null, "100"), requests.map { it.requestUrl?.queryParameter("before") })
+                } finally {
+                    release.countDown()
+                }
+            }
+        } finally {
+            release.countDown()
+        }
+    }
+
+    private fun savedMark(disk: TranscriptBookmarkDisk, binding: BookmarkScope): ReadingBookmark? =
+        (disk.read(binding.connection) as? BookmarkDiskRead.Ready)?.records?.get(checkNotNull(bookmarkStorageKey(binding)))
+
+    private fun withBookmarkFixture(
+        initialStart: Int = 10,
+        total: Int = 50,
+        older: (Int) -> MockResponse = { MockResponse().setResponseCode(404) },
+        test: (MockWebServer, List<RecordedRequest>, BookmarkScope, TranscriptBookmarkDisk) -> Unit,
+    ) {
+        val binding = BookmarkScope(java.util.UUID.randomUUID(), "local", "p", "w", "s", "/work")
+        val disk = TranscriptBookmarkDisk(ui.activity.applicationContext)
+        MockWebServer().use { server ->
+            val requests = CopyOnWriteArrayList<RecordedRequest>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    requests += request
+                    val url = request.requestUrl!!
+                    if (url.pathSegments.last() != "messages") return MockResponse().setResponseCode(404)
+                    val cursor = url.queryParameter("before")?.toIntOrNull()
+                    return if (cursor == null) MockResponse().setBody(page(initialStart, total, total).toString())
+                    else older(cursor)
+                }
+            }
+            try {
+                test(server, requests, binding, disk)
+            } finally {
+                ui.runOnUiThread { ui.activity.setContent {} }
+                ui.waitForIdle()
+                disk.purge(binding.connection)
+            }
+        }
+    }
+
+    private fun open(server: MockWebServer, archived: Boolean, bookmarkScope: BookmarkScope? = null) {
         val client = PiWebClient(ServerProfile("test", server.url("/").toString(), "pi_auth=test"))
         val session = SessionInfo("s", "/work", "测试长会话标题".repeat(9), "", "", 30, "", archived)
-        ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface { ChatScreen(client, session, {}) } } } }
+        ui.runOnUiThread { ui.activity.setContent { PiWebTheme { Surface { ChatScreen(client, session, {}, bookmarkScope = bookmarkScope) } } } }
     }
 
     private fun jumpTop() = ui.onNodeWithContentDescription("跳到已加载历史顶部").assertIsDisplayed().performClick()

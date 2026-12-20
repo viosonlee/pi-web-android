@@ -45,8 +45,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -70,9 +72,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -161,7 +168,10 @@ private sealed interface Screen {
     data object Settings : Screen
     data object Projects : Screen
     data class Sessions(val project: Project, val workspace: Workspace) : Screen
-    data class Chat(val session: SessionInfo, val project: Project, val workspace: Workspace, val initialDraft: String = "") : Screen
+    data class Chat(
+        val session: SessionInfo, val project: Project, val workspace: Workspace,
+        val initialDraft: String = "", val catalogSession: Boolean = true,
+    ) : Screen
     data class Files(val project: Project, val workspace: Workspace) : Screen
     data class Git(val project: Project, val workspace: Workspace) : Screen
     data class Terminal(val project: Project, val workspace: Workspace) : Screen
@@ -206,14 +216,34 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         mutableStateOf<Screen>(if (currentCredentialOk) Screen.Projects else Screen.Settings)
     }
 
-    fun changeProfiles(next: List<SavedServerProfile>, selected: SavedServerProfile?, connect: Boolean) {
+    // Give legacy profiles a local bookmark namespace without requiring a new login.
+    // No server request; typed metadata is published only after a successful disk commit.
+    LaunchedEffect(prefs) {
+        if (profileBusy || savedProfiles.none { it.credential.canConnect && it.readingIncarnation == null }) return@LaunchedEffect
+        profileBusy = true
+        try {
+            val rebound = withContext(Dispatchers.IO) { loadAndMigrateProfiles(prefs, allocateReadingIds = true) }
+            selectedProfile = rebound.current
+            savedProfiles = rebound.savedProfiles
+            if (authError == null && rebound.error != null) authError = rebound.error
+        } finally {
+            profileBusy = false
+        }
+    }
+
+    fun changeProfiles(
+        next: List<SavedServerProfile>,
+        selected: SavedServerProfile?,
+        connect: Boolean,
+        minted: Set<java.util.UUID> = emptySet(),
+    ) {
         if (profileBusy || (connect && (selected == null || !selected.credential.canConnect))) return
         profileBusy = true
         authError = null
         profileScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    check(persistServerProfiles(prefs, next, selected)) { "保存服务器设置失败，请重试" }
+                    check(persistServerProfiles(prefs, next, selected, minted)) { "保存服务器设置失败，请重试" }
                 }
                 savedProfiles = next
                 selectedProfile = selected
@@ -270,7 +300,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                             val openChat = startedAt.first as? Screen.Chat
                             screen = if (sameChat && openChat != null) {
                                 // Same compose identity: update server state without replacing the draft.
-                                openChat.copy(session = resolved.session, project = resolved.project, workspace = resolved.workspace)
+                                openChat.copy(session = resolved.session, project = resolved.project, workspace = resolved.workspace, catalogSession = true)
                             } else Screen.Chat(resolved.session, resolved.project, resolved.workspace)
                         }
                     }
@@ -327,9 +357,11 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 changeProfiles(next, retainSelectedServerRow(next, selectedProfile), connect = false)
             },
             onSave = { saved ->
-                val entry = SavedServerProfile(saved.name, saved.baseUrl, ServerCredential.entered(saved.cookie))
+                val occupied = savedProfiles.mapNotNull { it.readingIncarnation }.toSet()
+                val incarnation = List(4) { java.util.UUID.randomUUID() }.firstOrNull { it !in occupied }
+                val entry = SavedServerProfile(saved.name, saved.baseUrl, ServerCredential.entered(saved.cookie), incarnation)
                 val next = savedProfiles.filter { it.baseUrl != entry.baseUrl } + entry
-                changeProfiles(next, entry, connect = true)
+                changeProfiles(next, entry, connect = true, minted = setOfNotNull(incarnation))
             },
         )
         Screen.Projects -> ProjectsScreen(
@@ -344,7 +376,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             onOpenManage = { screen = Screen.Manage },
             onAgent = { project, workspace, id ->
                 if (machineId == client.defaultMachineId)
-                    screen = Screen.Chat(SessionInfo(id, workspace.path, null, "", "", 0, "", false), project, workspace)
+                    screen = Screen.Chat(SessionInfo(id, workspace.path, null, "", "", 0, "", false), project, workspace, catalogSession = false)
             },
         )
         Screen.Manage -> ManageScreen(client = gateway, projectClient = client, onBack = { screen = Screen.Projects })
@@ -379,7 +411,13 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 }
             },
         )
-        is Screen.Chat -> androidx.compose.runtime.key(client, current.session.cwd, current.session.id) {
+        is Screen.Chat -> key(client, current.project.id, current.workspace.id, current.session.cwd, current.session.id) {
+            val bookmarkScope = selectedProfile?.readingIncarnation
+                ?.takeIf { currentCredentialOk && current.catalogSession && client.defaultMachineId == machineId &&
+                    current.project.id == current.workspace.projectId }
+                ?.let { BookmarkScope(it, machineId, current.project.id, current.workspace.id,
+                    current.session.id, current.session.cwd) }
+                ?.takeIf { bookmarkStorageKey(it) != null }
             val watch = remember(current.session.id, client) {
                 CompletionWatch(context, CompletionTarget(profile.baseUrl, machineId, current.project.id,
                     current.workspace.id, current.session.cwd, current.session.id))
@@ -391,6 +429,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                     client = client,
                     session = current.session,
                     initialDraft = current.initialDraft,
+                    bookmarkScope = bookmarkScope,
                     onBack = { screen = Screen.Sessions(current.project, current.workspace) },
                     onSwitchSession = { s2, d -> screen = Screen.Chat(s2, current.project, current.workspace, d ?: "") },
                 )
@@ -399,30 +438,44 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
     }
 }
 
-private data class SavedServerProfile(
+private const val READING_INCARNATION = "readingIncarnation"
+private val serverProfileDiskLock = Any()
+private val readingIncarnationGuard = ConnectionIncarnationCommitGuard()
+
+internal data class SavedServerProfile(
     val name: String,
     val baseUrl: String,
     val credential: ServerCredential,
+    val readingIncarnation: java.util.UUID? = null,
 ) {
     val profile: ServerProfile get() = ServerProfile(name, baseUrl, credential.cookie)
 }
 
-private data class LoadedProfiles(
+internal data class LoadedProfiles(
     val current: SavedServerProfile?,
     val savedProfiles: List<SavedServerProfile>,
     val error: String?,
 )
 
 /** 旧平文を移行し、復号できない資格情報は元の暗号文を保持する。 */
-private fun loadAndMigrateProfiles(prefs: android.content.SharedPreferences): LoadedProfiles {
+internal fun loadAndMigrateProfiles(
+    prefs: android.content.SharedPreferences, allocateReadingIds: Boolean = false,
+): LoadedProfiles = synchronized(serverProfileDiskLock) {
     val secure = org.viosonlee.piweb.api.SecureStore
-    val currentUrl = normalizeBaseUrl(prefs.getString("baseUrl", "").orEmpty(), "")
-    val currentRaw = prefs.getString("cookie", "").orEmpty()
+    val values = prefs.all
+    val currentUrl = normalizeBaseUrl((values["baseUrl"] as? String).orEmpty(), "")
+    val currentRaw = (values["cookie"] as? String).orEmpty()
     val current = currentUrl.takeIf(::isValidBaseUrl)?.let {
-        SavedServerProfile(prefs.getString("name", "").orEmpty(), it, ServerCredential.load(currentRaw, secure::decrypt))
+        SavedServerProfile((values["name"] as? String).orEmpty(), it, ServerCredential.load(currentRaw, secure::decrypt))
     }
     val saved = mutableListOf<SavedServerProfile>()
-    val raw = prefs.getString("profiles", null)
+    val bindings = mutableListOf<IncarnationBinding>()
+    val raw = values["profiles"] as? String
+    var profileArray: org.json.JSONArray? = null
+    var bookmarkAuthorityKnown = !values.containsKey("profiles") || raw != null
+    if (values.containsKey(READING_INCARNATION) && current == null) bookmarkAuthorityKnown = false
+    if (current != null && (values["baseUrl"] !is String || values["cookie"] !is String ||
+            (values.containsKey("name") && values["name"] !is String))) bookmarkAuthorityKnown = false
     val editor = prefs.edit()
     var migrationNeeded = false
     var error = if (current != null && !current.credential.canConnect) "当前服务器的登录凭证不可用，请重新认证" else null
@@ -445,17 +498,27 @@ private fun loadAndMigrateProfiles(prefs: android.content.SharedPreferences): Lo
     if (raw != null) {
         val array = runCatching { org.json.JSONArray(raw) }.getOrNull()
         if (array == null) {
+            bookmarkAuthorityKnown = false
             if (error == null) error = "无法读取已保存的服务器列表"
         } else {
+            profileArray = array
             var changed = false
             for (i in 0 until array.length()) {
-                val json = array.optJSONObject(i) ?: continue
+                val json = array.optJSONObject(i)
+                if (json == null) {
+                    bookmarkAuthorityKnown = false
+                    continue
+                }
+                if (json.opt("baseUrl") !is String || json.opt("cookie") !is String ||
+                    (json.has("name") && json.opt("name") !is String)) bookmarkAuthorityKnown = false
                 val url = normalizeBaseUrl(json.optString("baseUrl"), "")
                 val original = json.optString("cookie")
                 val credential = ServerCredential.load(original, secure::decrypt)
                 if (isValidBaseUrl(url)) {
                     saved += SavedServerProfile(json.optString("name"), url, credential)
-                }
+                    bindings += IncarnationBinding(url, credential.canConnect,
+                        readingIncarnationGuard.marker(json.has(READING_INCARNATION), json.opt(READING_INCARNATION)))
+                } else bookmarkAuthorityKnown = false
                 val migrated = migrate(credential, original)
                 if (original != migrated) {
                     json.put("cookie", migrated)
@@ -468,14 +531,45 @@ private fun loadAndMigrateProfiles(prefs: android.content.SharedPreferences): Lo
             }
         }
     }
-    if (migrationNeeded) editor.apply()
-
-    // 現在分の読み込み結果を優先する。復号失敗行を別の情報で黙って上書きしない。
-    if (current != null) {
-        saved.removeAll { it.baseUrl == current.baseUrl }
-        saved += current
+    val minted = mutableSetOf<java.util.UUID>()
+    val currentMarker = readingIncarnationGuard.marker(values.containsKey(READING_INCARNATION), values[READING_INCARNATION])
+    // Resolve typed bookmark identity before the legacy deduplication for display.
+    val proposed = if (bookmarkAuthorityKnown) {
+        val match = current?.let { active -> saved.filter { it.baseUrl == active.baseUrl }.singleOrNull() }
+        val exactAlias = current != null && match != null && current.credential.canConnect &&
+            match.credential.canConnect && current.name == match.name && current.credential.cookie == match.credential.cookie
+        planIncarnationMigration(bindings, current?.let { active ->
+            IncarnationBinding(active.baseUrl, active.credential.canConnect, currentMarker)
+        }, exactAlias) {
+            if (allocateReadingIds) java.util.UUID.randomUUID() else java.util.UUID(0, 0)
+        }
+    } else null
+    if (proposed != null && allocateReadingIds) {
+        if (proposed.current != null && currentMarker == null) {
+            minted += proposed.current
+            editor.putString(READING_INCARNATION, proposed.current.toString())
+        }
+        var rowChanged = false
+        for ((index, id) in proposed.rows.withIndex()) {
+            if (id == null || bindings[index].existing != null) continue
+            val row = checkNotNull(profileArray).getJSONObject(index)
+            row.put(READING_INCARNATION, id.toString())
+            minted += id
+            rowChanged = true
+        }
+        if (rowChanged) editor.putString("profiles", checkNotNull(profileArray).toString())
     }
-    return LoadedProfiles(current, saved, error)
+    val bound = when {
+        minted.isNotEmpty() && !readingIncarnationGuard.commit(minted) { editor.commit() } ->
+            proposed?.let { IncarnationMigration(it.rows.map { id -> id?.takeUnless { candidate -> candidate in minted } }, it.current?.takeUnless { candidate -> candidate in minted }) }
+        minted.isEmpty() && migrationNeeded -> proposed.also { editor.apply() }
+        else -> proposed
+    }
+    val active = current?.copy(readingIncarnation = bound?.current)
+    val rows = saved.mapIndexedNotNull { index, row ->
+        row.takeUnless { it.baseUrl == active?.baseUrl }?.copy(readingIncarnation = bound?.rows?.get(index))
+    } + listOfNotNull(active)
+    LoadedProfiles(active, rows, error)
 }
 
 /** 保存済み一覧と選択中の設定を、一つのトランザクションで更新する。 */
@@ -483,7 +577,8 @@ private fun persistServerProfiles(
     prefs: android.content.SharedPreferences,
     profiles: List<SavedServerProfile>,
     selected: SavedServerProfile?,
-): Boolean {
+    minted: Set<java.util.UUID>,
+): Boolean = synchronized(serverProfileDiskLock) {
     val secure = org.viosonlee.piweb.api.SecureStore
     val stored = prepareServerRows(profiles, selected) { it.credential.storedValue(secure::encrypt) }
     val array = org.json.JSONArray()
@@ -491,17 +586,19 @@ private fun persistServerProfiles(
         array.put(org.json.JSONObject()
             .put("name", entry.name)
             .put("baseUrl", entry.baseUrl)
-            .put("cookie", stored.credentials[index]))
+            .put("cookie", stored.credentials[index])
+            .put(READING_INCARNATION, entry.readingIncarnation?.toString() ?: UNBOUND_INCARNATION_MARKER))
     }
     val editor = prefs.edit().putString("profiles", array.toString())
     if (selected == null) {
-        editor.remove("name").remove("baseUrl").remove("cookie")
+        editor.remove("name").remove("baseUrl").remove("cookie").remove(READING_INCARNATION)
     } else {
         editor.putString("name", selected.name)
             .putString("baseUrl", selected.baseUrl)
             .putString("cookie", checkNotNull(stored.selectedCredential))
+            .putString(READING_INCARNATION, selected.readingIncarnation?.toString() ?: UNBOUND_INCARNATION_MARKER)
     }
-    return editor.commit()
+    readingIncarnationGuard.commit(minted) { editor.commit() }
 }
 
 @Composable
@@ -842,6 +939,7 @@ internal fun ChatScreen(
     watch: CompletionWatch? = null,
     workspace: Workspace? = null,
     initialDraft: String = "",
+    bookmarkScope: BookmarkScope? = null,
     onSwitchSession: (SessionInfo, String?) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
@@ -865,7 +963,9 @@ internal fun ChatScreen(
     var treeBusy by remember(client, session.id) { mutableStateOf(false) }
     var treeError by remember(client, session.id) { mutableStateOf<String?>(null) }
     var branchEpoch by remember(client, session.id) { mutableStateOf(0) }
-    var history by remember(client, session.id) { mutableStateOf<TranscriptHistoryPage?>(null) }
+    var history by remember(client, session.id) {
+        mutableStateOf<TranscriptHistoryPage?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+    }
     var historyReady by remember(client, session.id) { mutableStateOf(false) }
     var historyBusy by remember(client, session.id) { mutableStateOf(false) }
     var historyError by remember(client, session.id) { mutableStateOf<String?>(null) }
@@ -893,14 +993,55 @@ internal fun ChatScreen(
         branchEpoch, density, thresholdPx, horizontalPaddingPx) {
         TranscriptTopHistoryViewport(thresholdPx, horizontalPaddingPx)
     }
+    val validBookmarkScope = remember(bookmarkScope, client, session.id, session.cwd, workspace?.projectId, workspace?.id) {
+        bookmarkScope?.takeIf { requested ->
+            requested.machine == client.defaultMachineId && requested.session == session.id &&
+                requested.cwd == session.cwd &&
+                (workspace == null || (requested.project == workspace.projectId && requested.workspace == workspace.id)) &&
+                bookmarkStorageKey(requested) != null
+        }
+    }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val bookmarkDisk = remember(appContext, validBookmarkScope) { validBookmarkScope?.let { TranscriptBookmarkDisk(appContext) } }
+    val bookmarkOwner = remember(client, validBookmarkScope) { TranscriptBookmarkRestore() }
+    var restoreHold by remember(bookmarkOwner) { mutableStateOf(bookmarkDisk != null) }
+    var bookmarkCanSave by remember(bookmarkOwner) { mutableStateOf(false) }
+    var viewportSettled by remember(bookmarkOwner) { mutableStateOf(false) }
+    var restoreJob by remember(bookmarkOwner) { mutableStateOf<Job?>(null) }
+    var restoreEarlierJob by remember(bookmarkOwner) { mutableStateOf<Job?>(null) }
+    var staleBookmarkLayout by remember(bookmarkOwner) { mutableStateOf<androidx.compose.foundation.lazy.LazyListLayoutInfo?>(null) }
+    var bookmarkComposed by remember(bookmarkOwner) {
+        mutableStateOf<TranscriptHistoryPage?>(null, androidx.compose.runtime.referentialEqualityPolicy())
+    }
     val composedHistory = history
-    SideEffect { topHistory.onHistoryComposed(composedHistory) }
+    val bookmarkProjection by remember(bookmarkOwner) {
+        derivedStateOf {
+            val verified = history
+            if (restoreHold || validBookmarkScope == null || verified == null) null else ReadingAnchorProjection(verified, validBookmarkScope)
+        }
+    }
+    SideEffect {
+        topHistory.onHistoryComposed(composedHistory)
+        if (bookmarkDisk != null) bookmarkComposed = composedHistory
+    }
     DisposableEffect(topHistory) { onDispose { topHistory.reset() } }
 
     fun cancelViewportJob() {
         val outdated = viewportJob
         viewportJob = null
         outdated?.cancel()
+    }
+
+    fun acceptUserBookmarkPosition() {
+        if (bookmarkDisk == null) return
+        bookmarkOwner.userPositionApplied()
+        bookmarkCanSave = true
+        viewportSettled = true
+    }
+
+    fun replacingBookmarkLayout() {
+        if (bookmarkDisk == null) return
+        staleBookmarkLayout = listState.layoutInfo
     }
 
     fun restartPendingJumpAfterRowsChange(): Boolean {
@@ -942,6 +1083,16 @@ internal fun ChatScreen(
         if (clearError) historyError = null
     }
 
+    fun stopBookmarkRestore(useTailFallback: Boolean = false) {
+        if (!restoreHold) return
+        bookmarkOwner.invalidate()
+        restoreHold = false
+        if (restoreEarlierJob != null && earlierJob === restoreEarlierJob) invalidateEarlierReads()
+        restoreEarlierJob = null
+        restoreJob?.cancel()
+        if (useTailFallback && requestedEdge == null && messages.isNotEmpty()) tailScroll++
+    }
+
     fun pauseArchivedPagination() {
         historyReady = false
         invalidateEarlierReads(clearError = false)
@@ -949,29 +1100,36 @@ internal fun ChatScreen(
 
     fun reloadArchived() {
         // Invalidate at the click, before Compose starts the new effect.
+        stopBookmarkRestore(useTailFallback = true)
         pauseArchivedPagination()
         topHistory.reset()
         cancelViewportJob()
         branchEpoch++
     }
 
-    fun loadEarlier(expectedCursor: Int? = null) {
-        val before = history ?: return
+    fun startEarlier(expectedCursor: Int?, restored: CompletableDeferred<Int?>? = null): Job? {
+        val before = history ?: return null
         if (before.start <= 0 || historyBusy || !historyReady ||
-            (expectedCursor != null && expectedCursor != before.start)) return
+            (expectedCursor != null && expectedCursor != before.start)) return null
         val request = historyRequests.advance()
         historyBusy = true
         historyError = null
-        earlierJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var accepted: Int? = null
             try {
                 val page = client.earlierTranscript(session, before.start)
-                if (!historyRequests.current(request)) return@launch
+                ensureActive()
+                if (!historyRequests.current(request) || history !== before ||
+                    (restored != null && !restoreHold)) return@launch
+                if (restored != null && page.entries.size > 100) return@launch
                 val merged = before.prependEarlier(page) ?: throw IllegalStateException("历史范围已变化，请重试")
-                val view = if (requestedEdge == null && followOverride != true) viewport() else null
+                val view = if (restored == null && requestedEdge == null && followOverride != true) viewport() else null
                 val added = page.messages
+                if (added.isNotEmpty() || merged.start == 0) replacingBookmarkLayout()
                 history = merged
                 messages.addAll(0, added)
-                if (!restartPendingJumpAfterRowsChange()) {
+                accepted = merged.start
+                if (restored == null && !restartPendingJumpAfterRowsChange()) {
                     // Preserve the existing first visible row and pixel offset during ordinary prepend.
                     view?.let { placeTranscriptAnchor(it.afterPrepend(added.size, historyHeaderCount()), it.scrollOffset) }
                     if (followOverride == true) tailScroll++
@@ -979,18 +1137,30 @@ internal fun ChatScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (historyRequests.current(request)) historyError = e.message ?: "无法加载较早的消息"
+                if (restored == null && historyRequests.current(request)) {
+                    historyError = e.message ?: "无法加载较早的消息"
+                }
             } finally {
                 if (historyRequests.current(request)) {
                     earlierJob = null
                     historyBusy = false
                 }
+                restored?.complete(accepted)
             }
         }
+        earlierJob = job
+        if (restored != null) restoreEarlierJob = job
+        job.start()
+        return job
+    }
+
+    fun loadEarlier(expectedCursor: Int? = null) {
+        startEarlier(expectedCursor)
     }
 
     fun jumpTo(edge: TranscriptJump) {
         if (messages.isEmpty()) return
+        stopBookmarkRestore()
         cancelViewportJob()
         topHistory.explicitTop = if (edge == TranscriptJump.Top) topHistory.start(topHistorySample()) else null
         followOverride = edge == TranscriptJump.End
@@ -998,10 +1168,11 @@ internal fun ChatScreen(
         jumpSerial++
     }
 
-    val userScroll = remember(topHistory) {
+    val userScroll = remember(topHistory, bookmarkOwner) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    stopBookmarkRestore()
                     topHistory.explicitTop = null
                     topHistory.userMotion = topHistory.start(topHistorySample())
                     if (available.y > 0f) {
@@ -1020,6 +1191,7 @@ internal fun ChatScreen(
                 val motion = topHistory.userMotion
                 topHistory.userMotion = null
                 if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    acceptUserBookmarkPosition()
                     topHistory.claim(motion, topHistorySample(), TranscriptTopIntent.USER_SCROLL,
                         historyReady, historyBusy, consumed.y)?.let(::loadEarlier)
                 }
@@ -1029,6 +1201,7 @@ internal fun ChatScreen(
     }
 
     fun refreshBranch() {
+        stopBookmarkRestore()
         topHistory.reset()
         cancelViewportJob()
         invalidateEarlierReads()
@@ -1120,6 +1293,7 @@ internal fun ChatScreen(
                 val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
                 val merged = history.mergeFreshTail(page)
                 topHistory.suspendPlacement()
+                replacingBookmarkLayout()
                 history = merged
                 messages.clear()
                 messages += merged.messages
@@ -1140,6 +1314,7 @@ internal fun ChatScreen(
                 if (requestedBranch == branchEpoch) {
                     // Keep the last known transcript and allow older pages again if it exists.
                     historyReady = history != null
+                    stopBookmarkRestore(useTailFallback = true)
                     error = "无法读取已归档会话"
                 }
             }
@@ -1291,6 +1466,7 @@ internal fun ChatScreen(
             fun scheduleReconnect() {
                 if (!isCurrent()) return
                 val scheduledGeneration = ++generation
+                if (historyReady) stopBookmarkRestore()
                 historyReady = false
                 invalidateEarlierReads()
                 error = "连接断开，正在自动重连…"
@@ -1331,6 +1507,7 @@ internal fun ChatScreen(
                                 val merged = history.mergeFreshTail(snapshot.page)
                                 invalidateEarlierReads()
                                 topHistory.suspendPlacement()
+                                replacingBookmarkLayout()
                                 history = merged
                                 historyReady = true
                                 messages.clear()
@@ -1386,13 +1563,141 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(client, session.cwd, session.id, session.archived, branchEpoch, topHistory, jumpSerial, tailScroll) {
+    suspend fun scrollTranscriptToEnd() {
+        val last = messages.lastIndex + historyHeaderCount()
+        listState.scrollToItem(last)
+        val item = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
+        if (item != null && listState.canScrollForward) listState.scrollBy(item.size.toFloat())
+    }
+
+    fun verifiedBookmarkLayout(allowHistoryOnly: Boolean = false): Boolean {
+        val layout = listState.layoutInfo
+        val verified = history ?: return false
+        return historyReady && bookmarkComposed === verified && layout !== staleBookmarkLayout &&
+            (messages.isNotEmpty() || (allowHistoryOnly && verified.start > 0)) &&
+            layout.totalItemsCount == messages.size + historyHeaderCount() &&
+            layout.viewportSize.height > 0 && layout.visibleItemsInfo.isNotEmpty()
+    }
+
+    // Reuse the normal scoped loader and cursor. Never seek from an unverified layout,
+    // retry a failed bookmark read, or let a fallback overwrite the old position.
+    suspend fun applySavedBookmark(bookmark: ReadingBookmark, binding: BookmarkScope): Boolean {
+        val search = (bookmark as? ReadingBookmark.Anchor)?.let { ReadingBookmarkSearch(binding, it) }
+        while (bookmarkOwner.active) {
+            val snapshot = snapshotFlow {
+                val committed = history
+                when {
+                    historyReady && committed != null && committed.start == 0 && messages.isEmpty() -> false
+                    verifiedBookmarkLayout(allowHistoryOnly = bookmark is ReadingBookmark.Anchor) -> true
+                    else -> null
+                }
+            }.first { it != null }
+            if (snapshot != true) return false
+            val page = history ?: return false
+            val match = search?.match(page, messages) ?: BookmarkAnchorMatch.Missing
+            val action = bookmarkOwner.next(true, match, before = page.start)
+            if (action is RestoreViewportAction.ReadBefore) {
+                val result = CompletableDeferred<Int?>()
+                val read = startEarlier(action.cursor, result)
+                val accepted = if (read == null) null else try {
+                    result.await()
+                } finally {
+                    if (!result.isCompleted) read.cancel()
+                    if (restoreEarlierJob === read) restoreEarlierJob = null
+                }
+                bookmarkOwner.pageFinished(action.cursor, accepted)
+                continue
+            }
+            val didPlace = when (action) {
+                RestoreViewportAction.PlaceBottom -> {
+                    scrollTranscriptToEnd()
+                    !listState.canScrollForward
+                }
+                is RestoreViewportAction.PlaceAnchor -> {
+                    val dp = bookmarkOffsetDp(action.offsetUnits) ?: return false
+                    val offset = with(density) { dp.dp.roundToPx() }
+                    val index = action.rowIndex + historyHeaderCount()
+                    listState.scrollToItem(index, offset)
+                    listState.layoutInfo.visibleItemsInfo.any { it.index == index &&
+                        kotlin.math.abs(it.offset + offset) <= 2 }
+                }
+                else -> return false
+            }
+            val exact = didPlace && history === page && verifiedBookmarkLayout()
+            bookmarkOwner.placementFinished(exact)
+            return exact && bookmarkOwner.maySave
+        }
+        return false
+    }
+
+    LaunchedEffect(bookmarkOwner, topHistory) {
+        val binding = validBookmarkScope ?: return@LaunchedEffect
+        val disk = bookmarkDisk ?: return@LaunchedEffect
+        if (!restoreHold) return@LaunchedEffect
+        val job = coroutineContext[Job]
+        restoreJob = job
+        try {
+            val key = bookmarkStorageKey(binding) ?: return@LaunchedEffect
+            val loaded = withContext(Dispatchers.IO) { disk.read(binding.connection) }
+            val bookmark = (loaded as? BookmarkDiskRead.Ready)?.records?.get(key)
+            bookmarkOwner.loaded(bookmark, loaded != BookmarkDiskRead.Unavailable)
+            val applied = bookmark != null && applySavedBookmark(bookmark, binding)
+            ensureActive()
+            if (applied) {
+                followOverride = bookmark == ReadingBookmark.Bottom
+                topHistory.markPlaced()
+                viewportSettled = true
+            } else {
+                bookmarkOwner.invalidate()
+                if (bookmark is ReadingBookmark.Anchor) {
+                    // The Web view does not jump on an unresolved bookmark.
+                    followOverride = false
+                    if (historyReady) topHistory.markPlaced()
+                } else if (requestedEdge == null && messages.isNotEmpty()) tailScroll++
+            }
+            bookmarkCanSave = bookmarkOwner.maySave
+            restoreHold = false
+        } finally {
+            if (restoreJob === job) restoreJob = null
+        }
+    }
+
+    LaunchedEffect(bookmarkOwner, bookmarkProjection, density, topHistory) {
+        val binding = validBookmarkScope ?: return@LaunchedEffect
+        val disk = bookmarkDisk ?: return@LaunchedEffect
+        val projection = bookmarkProjection ?: return@LaunchedEffect
+        fun currentMark(): ReadingBookmark? {
+            if (!bookmarkCanSave || !viewportSettled || restoreHold || requestedEdge != null ||
+                listState.isScrollInProgress || historyBusy || history !== composedHistory || !verifiedBookmarkLayout()) return null
+            if (followOverride != false && !listState.canScrollForward) return ReadingBookmark.Bottom
+            val header = historyHeaderCount()
+            val layout = listState.layoutInfo
+            for (row in layout.visibleItemsInfo) {
+                if (row.offset + row.size <= layout.viewportStartOffset || row.offset >= layout.viewportEndOffset) continue
+                val key = messages.getOrNull(row.index - header)?.let(projection::keyOf) ?: continue
+                val units = bookmarkOffsetUnits(with(density) { (-row.offset).toDp().value }) ?: continue
+                return ReadingBookmark.Anchor(key, units)
+            }
+            return null
+        }
+        snapshotFlow(::currentMark).collectLatest { mark ->
+            if (mark == null) return@collectLatest
+            delay(180)
+            if (mark != currentMark()) return@collectLatest
+            withContext(Dispatchers.IO) {
+                ensureActive()
+                disk.store(binding, mark)
+            }
+        }
+    }
+
+    LaunchedEffect(client, session.cwd, session.id, session.archived, branchEpoch, topHistory, jumpSerial, tailScroll, restoreHold) {
         val edge = requestedEdge
         val newTail = handledTailScroll != tailScroll
         handledTailScroll = tailScroll
         // Changing scope restarts this effect to cancel old work, but a scope
         // change by itself is not an instruction to scroll its existing rows.
-        if (messages.isEmpty() || (edge == null && (!newTail || historyBusy || followOverride == false))) {
+        if (messages.isEmpty() || (edge == null && (restoreHold || !newTail || historyBusy || followOverride == false))) {
             return@LaunchedEffect
         }
         val job = coroutineContext[Job]
@@ -1402,15 +1707,15 @@ internal fun ChatScreen(
                 // Jump within the loaded list. The separate visit gate may then claim one page.
                 listState.scrollToItem(0)
             } else {
-                val last = messages.lastIndex + historyHeaderCount()
-                listState.scrollToItem(last)
-                // A single tail row can be taller than the viewport.
-                val item = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
-                if (item != null && listState.canScrollForward) listState.scrollBy(item.size.toFloat())
+                scrollTranscriptToEnd()
             }
             ensureActive()
             requestedEdge = null
-            if (historyReady) topHistory.markPlaced()
+            if (historyReady) {
+                topHistory.markPlaced()
+                if (edge != null) acceptUserBookmarkPosition()
+                else if (bookmarkDisk != null) viewportSettled = true
+            }
             if (edge == TranscriptJump.Top) {
                 val motion = topHistory.explicitTop
                 topHistory.explicitTop = null
@@ -1465,7 +1770,7 @@ internal fun ChatScreen(
                             val shape = TranscriptHistoryHeaderShape(historyBusy, historyError)
                             Column(Modifier.fillMaxWidth().onSizeChanged { topHistory.measureHeader(shape, it.width, it.height) },
                                 horizontalAlignment = Alignment.CenterHorizontally) {
-                                TextButton(onClick = { loadEarlier() }, enabled = historyReady && !historyBusy) {
+                                TextButton(onClick = { stopBookmarkRestore(); loadEarlier() }, enabled = historyReady && !historyBusy) {
                                     Text(if (historyBusy) "正在加载较早的消息…" else "加载较早的消息")
                                 }
                                 historyError?.let {
