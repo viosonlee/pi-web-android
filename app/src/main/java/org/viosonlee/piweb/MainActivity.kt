@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,23 +56,33 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -931,6 +944,24 @@ internal fun ProjectsScreen(
     val runs = remember(client) { androidx.compose.runtime.mutableStateMapOf<Pair<String, String>, WorkspaceRemovalRun>() }
     var output by remember(client) { mutableStateOf<WorkspaceRemovalRun?>(null) }
     val scope = rememberCoroutineScope()
+    val projectListState = rememberLazyListState()
+    var projectListBounds by remember { mutableStateOf(0f to 0f) }
+    val context = LocalContext.current
+    val orderPrefs = remember(context) { context.getSharedPreferences("project-order", Context.MODE_PRIVATE) }
+    val orderKey = client.projectOrderScope
+    var savedProjectOrder by remember(orderPrefs, orderKey) {
+        mutableStateOf(parseProjectOrder(orderPrefs.getString(orderKey, null)))
+    }
+    val projectCenters = remember(client) { mutableStateMapOf<String, Float>() }
+    var draggingProjectId by remember(client) { mutableStateOf<String?>(null) }
+    var dragCenter by remember(client) { mutableStateOf(0f) }
+    var dragPointer by remember(client) { mutableStateOf(0f) }
+    var orderBeforeDrag by remember(client) { mutableStateOf<List<String>>(emptyList()) }
+    fun saveProjectOrder(ids: List<String>) {
+        val normalized = orderedProjectIds(ids, ids)
+        savedProjectOrder = normalized
+        orderPrefs.edit().putString(orderKey, encodeProjectOrder(normalized)).apply()
+    }
     fun record(run: WorkspaceRemovalRun) {
         runs[run.projectId to run.targetId] = run
         if (run.status == WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
@@ -979,6 +1010,38 @@ internal fun ProjectsScreen(
     var loading by remember(client, reloadKey) { mutableStateOf(true) }
     var error by remember(client, reloadKey) { mutableStateOf<String?>(null) }
     var groups by remember(client, reloadKey) { mutableStateOf<List<ProjectWorkspaces>>(emptyList()) }
+    val orderedGroups = remember(groups, savedProjectOrder) {
+        val order = orderedProjectIds(groups.map { it.project.id }, savedProjectOrder)
+        groups.sortedBy { order.indexOf(it.project.id) }
+    }
+    val latestProjectOrder = rememberUpdatedState(orderedGroups.map { it.project.id })
+    val latestSaveProjectOrder = rememberUpdatedState<(List<String>) -> Unit> { saveProjectOrder(it) }
+    fun reorderAt(center: Float) {
+        val id = draggingProjectId ?: return
+        val current = latestProjectOrder.value
+        val visibleIds = projectListState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
+        val target = current.filter { it in visibleIds }.mapNotNull { key ->
+            projectCenters[key]?.let { key to kotlin.math.abs(it - center) }
+        }.minByOrNull { it.second }?.first ?: return
+        savedProjectOrder = moveProjectId(current, id, current.indexOf(target))
+    }
+    val latestReorderAt = rememberUpdatedState<(Float) -> Unit> { reorderAt(it) }
+    val edgeSize = with(LocalDensity.current) { 56.dp.toPx() }
+    LaunchedEffect(client, draggingProjectId) {
+        if (draggingProjectId == null) return@LaunchedEffect
+        while (true) {
+            val direction = when {
+                dragPointer < projectListBounds.first + edgeSize -> -1f
+                dragPointer > projectListBounds.second - edgeSize -> 1f
+                else -> 0f
+            }
+            if (direction != 0f) {
+                projectListState.scrollBy(direction * edgeSize / 4)
+                latestReorderAt.value(dragCenter)
+            }
+            delay(16)
+        }
+    }
 
     LaunchedEffect(gateway, reloadKey) {
         machineError = false
@@ -1075,15 +1138,88 @@ internal fun ProjectsScreen(
                 CircularProgressIndicator()
             }
             groups.isEmpty() && error == null -> Text("这台机器没有项目。")
-            groups.isNotEmpty() -> LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(groups, key = { it.project.id }) { group ->
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth(),
+            groups.isNotEmpty() -> LazyColumn(
+                state = projectListState,
+                modifier = Modifier.onGloballyPositioned {
+                    val bounds = it.boundsInRoot()
+                    projectListBounds = bounds.top to bounds.bottom
+                },
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(orderedGroups, key = { it.project.id }) { group ->
+                    val projectId = group.project.id
+                    var handleTop by remember(projectId) { mutableStateOf(0f) }
+                    Box(
+                        Modifier.fillMaxWidth().zIndex(if (draggingProjectId == projectId) 1f else 0f).onGloballyPositioned {
+                            projectCenters[projectId] = it.boundsInRoot().center.y
+                        },
                     ) {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().graphicsLayer {
+                                if (draggingProjectId == projectId) translationY = dragCenter - (projectCenters[projectId] ?: dragCenter)
+                            },
+                        ) {
                         Column(Modifier.padding(vertical = 10.dp)) {
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                                SingleTitle(group.project.name, style = MaterialTheme.typography.titleMedium)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SingleTitle(group.project.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                    Icon(
+                                        Icons.Rounded.MoreVert,
+                                        contentDescription = "长按拖动排序：${group.project.name}",
+                                        modifier = Modifier.size(48.dp)
+                                            .semantics {
+                                                customActions = listOf(
+                                                    CustomAccessibilityAction("上移项目") {
+                                                        val ids = latestProjectOrder.value
+                                                        val index = ids.indexOf(projectId)
+                                                        if (index <= 0) false else {
+                                                            latestSaveProjectOrder.value(moveProjectId(ids, projectId, index - 1))
+                                                            true
+                                                        }
+                                                    },
+                                                    CustomAccessibilityAction("下移项目") {
+                                                        val ids = latestProjectOrder.value
+                                                        val index = ids.indexOf(projectId)
+                                                        if (index < 0 || index >= ids.lastIndex) false else {
+                                                            latestSaveProjectOrder.value(moveProjectId(ids, projectId, index + 1))
+                                                            true
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                            .onGloballyPositioned { handleTop = it.boundsInRoot().top }
+                                            .pointerInput(client, projectId) {
+                                                var pointerY = 0f
+                                                var grabOffset = 0f
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = { start ->
+                                                        orderBeforeDrag = savedProjectOrder
+                                                        draggingProjectId = projectId
+                                                        pointerY = handleTop + start.y
+                                                        dragPointer = pointerY
+                                                        dragCenter = projectCenters[projectId] ?: pointerY
+                                                        grabOffset = pointerY - dragCenter
+                                                    },
+                                                    onDrag = { change, amount ->
+                                                        change.consume()
+                                                        pointerY += amount.y
+                                                        dragPointer = pointerY
+                                                        dragCenter = pointerY - grabOffset
+                                                        latestReorderAt.value(dragCenter)
+                                                    },
+                                                    onDragEnd = {
+                                                        latestSaveProjectOrder.value(latestProjectOrder.value)
+                                                        draggingProjectId = null
+                                                    },
+                                                    onDragCancel = {
+                                                        savedProjectOrder = orderBeforeDrag
+                                                        draggingProjectId = null
+                                                    },
+                                                )
+                                            },
+                                    )
+                                }
                                 SingleTitle(group.project.path, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                                 Row {
@@ -1145,6 +1281,7 @@ internal fun ProjectsScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -2006,8 +2143,6 @@ internal fun ChatScreen(
             }
             if (session.archived) ReloadButton(reload = ::reloadArchived)
             else MoreActions("会话选项") { close ->
-                DropdownMenuItem(text = { Text("选择模型") }, onClick = { close(); showModels = true })
-                DropdownMenuItem(text = { Text("思考等级") }, onClick = { close(); showThinking = true })
                 DropdownMenuItem(text = { Text("刷新会话通知") }, onClick = { close(); tray.refresh() })
             }
         }
@@ -2210,6 +2345,24 @@ internal fun ChatScreen(
         }
         if (attachments.isEmpty() && isShellInput(draft)) {
             Text(if (draft.trimStart().startsWith("!!")) "执行 Shell · 不加入上下文" else "执行 Shell · 加入上下文")
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = { showModels = true },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("模型 · ${status.modelLabel ?: "选择模型"}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = { showThinking = true },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("思考 · ${status.thinkingLevel ?: "自动"}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         MessageComposer(
             draft, { draft = it }, sending, attachmentReading, attachments.isNotEmpty(),

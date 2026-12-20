@@ -47,6 +47,10 @@ class MobileFlowTest {
         ui.waitUntil(5000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    private fun waitDescription(label: String) {
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty() }
+    }
+
     private fun assertOneLine(text: String) {
         val layouts = mutableListOf<TextLayoutResult>()
         ui.onNodeWithText(text, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -106,6 +110,7 @@ class MobileFlowTest {
             waitText("还没有会话，点下方按钮开始。")
             ui.onNodeWithText("已归档").performClick()
             ui.onNodeWithContentDescription("会话操作").performClick()
+            waitText("恢复会话")
             ui.onNodeWithText("恢复会话").performClick()
             waitText("暂无已归档会话")
             ui.onNodeWithText("会话").performClick()
@@ -114,7 +119,10 @@ class MobileFlowTest {
             ui.onNodeWithText("归档（1）").performClick()
             waitText("还没有会话，点下方按钮开始。")
             ui.onNodeWithText("已归档").performClick()
+            waitText(row)
+            waitDescription("会话操作")
             ui.onNodeWithContentDescription("会话操作").performClick()
+            waitText("永久删除")
             ui.onNodeWithText("永久删除").performClick()
             ui.onNodeWithText("取消").performClick()
             assertEquals(listOf("archive", "restore", "archive"), writes.map { it.first })

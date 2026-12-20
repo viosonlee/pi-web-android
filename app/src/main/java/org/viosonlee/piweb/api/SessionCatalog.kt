@@ -38,6 +38,18 @@ internal data class CatalogPins(val ids: List<String>, val revision: Long) {
     /** 他ワークスペースや表示されないセッションのピンを勝手に落とさない。 */
     fun toggle(id: String): CatalogPins = copy(ids = if (id in ids) ids - id else ids + id)
 
+    fun move(id: String, direction: Int): CatalogPins {
+        require(direction == -1 || direction == 1)
+        val from = ids.indexOf(id)
+        if (from < 0) return this
+        val to = from + direction
+        if (to !in ids.indices) return this
+        val reordered = ids.toMutableList()
+        val value = reordered.removeAt(from)
+        reordered.add(to, value)
+        return copy(ids = reordered)
+    }
+
     fun toJson(): JSONObject = JSONObject().put("ids", JSONArray(ids)).put("revision", revision)
 }
 

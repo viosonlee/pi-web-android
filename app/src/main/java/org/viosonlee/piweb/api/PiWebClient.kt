@@ -48,6 +48,7 @@ class PiWebClient private constructor(
         if (machineId == defaultMachineId) this else PiWebClient(profile, machineId, http)
 
     private val base: String = profile.baseUrl.trimEnd('/')
+    internal val projectOrderScope: String get() = JSONArray(listOf(base, defaultMachineId)).toString()
 
     internal fun sessionBrowserLink(session: CatalogSession): String? =
         if (session.info.archived || session.persisted) sessionBrowserLink(profile.baseUrl, defaultMachineId, session.info.id)
@@ -417,6 +418,9 @@ class PiWebClient private constructor(
             messageCount = o.optInt("messageCount"),
             firstMessage = o.optString("firstMessage"),
             archived = o.optBoolean("archived"),
+            path = o.optString("path"),
+            parentSessionPath = (o.opt("parentSessionPath") as? String)?.takeIf(String::isNotBlank),
+            agentSubsession = o.opt("agentSubsession") == true,
         )
 
         fun parseStatus(o: JSONObject?): SessionStatus {

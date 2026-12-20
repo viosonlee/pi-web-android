@@ -18,6 +18,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -107,6 +113,7 @@ private fun ScopedSessionsScreen(
     var tree by remember { mutableStateOf<CatalogSession?>(null) }
     var toDelete by remember { mutableStateOf<List<CatalogSession>>(emptyList()) }
     var rename by remember { mutableStateOf<CatalogRename?>(null) }
+    var expandedGroups by remember { mutableStateOf<Set<CatalogSessionKey>>(emptySet()) }
     val snackbar = remember { SnackbarHostState() }
 
     fun installRows(next: List<CatalogSession>) {
@@ -165,6 +172,20 @@ private fun ScopedSessionsScreen(
     }
 
     LaunchedEffect(Unit) { runAction { refresh() } }
+    val lifecycleOwner = LocalView.current.findViewTreeLifecycleOwner()
+    val currentBusy by rememberUpdatedState(busy)
+    LaunchedEffect(lifecycleOwner, section) {
+        val lifecycle = lifecycleOwner?.lifecycle ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (!currentBusy) {
+                    busy = true
+                    runAction { refresh() }
+                }
+                kotlinx.coroutines.delay(15_000)
+            }
+        }
+    }
     BackHandler(enabled = selection != null || busy) { leave() }
 
     suspend fun executeBatch(action: CatalogBulkAction, targets: List<CatalogSession>) {
@@ -211,6 +232,18 @@ private fun ScopedSessionsScreen(
         }
     }
 
+    suspend fun movePin(row: CatalogSession, direction: Int, current: CatalogPins) {
+        try {
+            pins = client.saveSessionCatalogPins(project.id, workspace.id, current.move(row.info.id, direction))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            pins = catalogOptional { client.sessionCatalogPins(project.id, workspace.id) }
+            if (e.message?.startsWith("HTTP 409:") == true) error = "其他客户端已更新置顶顺序，请确认后重试。"
+            else throw e
+        }
+    }
+
     suspend fun markRead(targets: List<CatalogSession>, observed: CatalogUnread) {
         var failures = 0
         for (row in targets) {
@@ -225,7 +258,10 @@ private fun ScopedSessionsScreen(
         if (failures > 0) error = "$failures 个会话未能标为已读，请刷新后重试。"
     }
 
-    val visible = orderCatalogRows(rows.filter { it.info.archived == section.archived }, pins)
+    val orderedRows = orderCatalogRows(rows.filter { it.info.archived == section.archived }, pins)
+    val groupCounts = agentChildCounts(orderedRows)
+    val parentTitles = agentParentTitles(orderedRows)
+    val visible = visibleCatalogRows(orderedRows, expandedGroups)
     val observedUnread = unread
     val visibleUnreadCount = if (section.archived) 0 else visible.count { it.key in observedUnread?.completionOrders.orEmpty() }
     val currentSelection = selection
@@ -266,6 +302,7 @@ private fun ScopedSessionsScreen(
                                 onSection(tab)
                                 menu = null
                                 selection = null
+                                expandedGroups = emptySet()
                             }
                         }, text = {
                             Text(if (tab.archived) "已归档" else if (visibleUnreadCount > 0) "会话 · 未读 $visibleUnreadCount" else "会话")
@@ -341,13 +378,26 @@ private fun ScopedSessionsScreen(
                                 },
                                 onLongClickLabel = "会话操作",
                                 onLongClick = { if (currentSelection == null) menu = row.key },
-                            ).padding(start = 12.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                            ).padding(
+                                start = if (row.agentSubsession) 28.dp else 12.dp,
+                                end = 4.dp,
+                                top = 12.dp,
+                                bottom = 12.dp,
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (currentSelection != null) Checkbox(checked = selected, onCheckedChange = null,
                                 modifier = Modifier.padding(end = 12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                SingleTitle(session.title)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        if (row.agentSubsession) "子会话 · ${parentTitles[row.key] ?: "所属主会话"}" else "主会话",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (row.agentSubsession) MaterialTheme.colorScheme.tertiary
+                                            else MaterialTheme.colorScheme.primary,
+                                    )
+                                    SingleTitle(session.title, Modifier.weight(1f))
+                                }
                                 val details = listOfNotNull(
                                     "置顶".takeIf { isPinned }, "未读".takeIf { isUnread },
                                     "${session.messageCount} 条消息",
@@ -355,6 +405,19 @@ private fun ScopedSessionsScreen(
                                 ).joinToString(" · ")
                                 SingleTitle(details, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
+                                groupCounts[row.key]?.let { count ->
+                                    TextButton(
+                                        onClick = {
+                                            expandedGroups = if (row.key in expandedGroups) expandedGroups - row.key
+                                            else expandedGroups + row.key
+                                        },
+                                        enabled = !busy,
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        modifier = Modifier.semantics {
+                                            contentDescription = if (row.key in expandedGroups) "收起子会话" else "展开子会话"
+                                        },
+                                    ) { Text(if (row.key in expandedGroups) "收起子会话（$count）" else "子会话（$count）") }
+                                }
                                 val relay = row.relay
                                 if (relaysEnabled && relay != null && session.cwd == workspace.path && currentSelection == null) {
                                     TextButton(enabled = !busy, onClick = { onLinkedRelay(relay) }) {
@@ -393,6 +456,19 @@ private fun ScopedSessionsScreen(
                                         pins?.takeIf { row.canPin }?.let { snapshot ->
                                             DropdownMenuItem(text = { Text(if (isPinned) "取消置顶" else "置顶") },
                                                 onClick = { submit { changePin(row, snapshot) } })
+                                            if (isPinned) {
+                                                val pinIndex = snapshot.ids.indexOf(session.id)
+                                                DropdownMenuItem(
+                                                    text = { Text("置顶上移") },
+                                                    enabled = pinIndex > 0,
+                                                    onClick = { submit { movePin(row, -1, snapshot) } },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("置顶下移") },
+                                                    enabled = pinIndex >= 0 && pinIndex < snapshot.ids.lastIndex,
+                                                    onClick = { submit { movePin(row, 1, snapshot) } },
+                                                )
+                                            }
                                         }
                                         if (observedUnread != null && (isUnread || row.canMarkUnread)) DropdownMenuItem(
                                             text = { Text(if (isUnread) "标为已读" else "标为未读") }, onClick = {

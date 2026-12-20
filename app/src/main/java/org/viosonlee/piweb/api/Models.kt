@@ -32,6 +32,9 @@ data class SessionInfo(
     val messageCount: Int,
     val firstMessage: String,
     val archived: Boolean,
+    val path: String = "",
+    val parentSessionPath: String? = null,
+    val agentSubsession: Boolean = false,
 ) {
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: firstMessage.ifBlank { id }
 }

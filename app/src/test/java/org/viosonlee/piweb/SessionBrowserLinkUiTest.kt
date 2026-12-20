@@ -76,7 +76,13 @@ class SessionBrowserLinkUiTest {
                 assertClipboard("${base}?machine=remote+one&session=archived+%25id&view=chat")
 
                 assertFalse(opened)
-                assertEquals(before, requests.toList())
+                assertTrue(requests.drop(before.size).all { request ->
+                    request.requestUrl?.encodedPath in setOf(
+                        "/mount/api/machines/remote%20one/sessions",
+                        "/mount/api/machines/remote%20one/sessions/unread",
+                        "/mount/api/machines/remote%20one/navigation/projects/p/workspaces/w/session-pins",
+                    )
+                })
             } finally {
                 ui.runOnUiThread { ui.activity.setContent {} }
             }

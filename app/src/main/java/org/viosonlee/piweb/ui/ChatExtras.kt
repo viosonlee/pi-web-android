@@ -15,18 +15,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +39,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -321,29 +322,52 @@ fun ModelPickerDialog(
     onDismiss: () -> Unit,
     onPick: (ModelInfo) -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(models, query) { filterModels(models, query) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("选择模型") },
         text = {
-            LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                items(models) { model ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable { onPick(model) }
-                            .padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = model.key == currentKey,
-                            onClick = { onPick(model) },
-                        )
-                        Column {
-                            Text(model.label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text(
-                                model.key + (model.contextWindow?.let { " · ${it / 1000}k ctx" } ?: ""),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("搜索模型或提供商") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清空搜索")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (filtered.isEmpty()) {
+                    Text("没有匹配的模型", modifier = Modifier.padding(vertical = 16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(filtered) { model ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { onPick(model) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = model.key == currentKey,
+                                    onClick = { onPick(model) },
+                                )
+                                Column {
+                                    Text(model.label, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(
+                                        model.key + (model.contextWindow?.let { " · ${it / 1000}k ctx" } ?: ""),
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -352,6 +376,15 @@ fun ModelPickerDialog(
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
+}
+
+internal fun filterModels(models: List<ModelInfo>, query: String): List<ModelInfo> {
+    val normalizedQuery = query.trim().lowercase(java.util.Locale.ROOT)
+    if (normalizedQuery.isEmpty()) return models
+    return models.filter { model ->
+        listOfNotNull(model.label, model.id, model.provider, model.key)
+            .any { normalizedQuery in it.lowercase(java.util.Locale.ROOT) }
+    }
 }
 
 /** 思考レベル選択ダイアログ。 */

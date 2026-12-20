@@ -102,11 +102,31 @@ class SessionCatalogTest {
             assertEquals(8L, payload.getLong("revision"))
             assertEquals("hidden", payload.getJSONArray("ids").getString(1))
 
-            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ids":["others"],"revision":10,"error":"conflict"}"""))
+            val moved = saved.move("b", -1)
+            assertEquals(listOf("c", "b", "hidden"), moved.ids)
+            server.enqueue(MockResponse().setBody("""{"ids":["c","b","hidden"],"revision":10}"""))
+            val reordered = client.saveSessionCatalogPins("project 1", "workspace #1", moved)
+            val moveRequest = server.takeRequest()
+            assertEquals("PUT", moveRequest.method)
+            assertEquals(9L, JSONObject(moveRequest.body.readUtf8()).getLong("revision"))
+            assertEquals(listOf("c", "b", "hidden"), reordered.ids)
+            assertEquals(saved, saved.move("missing", 1))
+            assertEquals(saved, saved.move("c", -1))
+
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"ids":["others"],"revision":11,"error":"conflict"}"""))
             val failed = runCatching { client.saveSessionCatalogPins("project 1", "workspace #1", saved.toggle("b")) }
             assertTrue(failed.isFailure)
-            assertEquals(3, server.requestCount)
+            assertEquals(4, server.requestCount)
         }
+    }
+
+    @Test fun pinMoveSwapsOnlyTheAdjacentEntryAndKeepsRevision() {
+        val pins = CatalogPins(listOf("a", "b", "c"), 7)
+        assertEquals(listOf("b", "a", "c"), pins.move("a", 1).ids)
+        assertEquals(listOf("a", "c", "b"), pins.move("b", 1).ids)
+        assertEquals(7L, pins.move("b", -1).revision)
+        assertEquals(pins, pins.move("a", -1))
+        assertEquals(pins, pins.move("c", 1))
     }
 
     @Test fun markReadAcknowledgesOnlyTheCompletionObservedByTheUser() = runBlocking {
