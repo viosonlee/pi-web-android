@@ -112,6 +112,7 @@ import org.viosonlee.piweb.api.TranscriptHistoryPage
 import org.viosonlee.piweb.api.Workspace
 import org.viosonlee.piweb.api.mergeFreshTail
 import org.viosonlee.piweb.api.prependEarlier
+import org.viosonlee.piweb.api.ResolvedScheduledConversation
 import org.viosonlee.piweb.api.resolveScopedConversation
 import org.viosonlee.piweb.ui.TranscriptViewport
 import org.viosonlee.piweb.ui.restoreTranscriptRow
@@ -374,6 +375,13 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 if (machineId == client.defaultMachineId) screen = Screen.Sessions(project, workspace)
             },
             onOpenManage = { screen = Screen.Manage },
+            gatewayBase = profile.baseUrl.takeIf { currentCredentialOk },
+            onIncomingSession = { machine, verified ->
+                if (screen == Screen.Projects && currentCredentialOk) {
+                    machineId = machine
+                    screen = Screen.Chat(verified.session, verified.project, verified.workspace)
+                }
+            },
             onAgent = { project, workspace, id ->
                 if (machineId == client.defaultMachineId)
                     screen = Screen.Chat(SessionInfo(id, workspace.path, null, "", "", 0, "", false), project, workspace, catalogSession = false)
@@ -702,7 +710,10 @@ internal fun ProjectsScreen(
     onOpenWorkspace: (Project, Workspace) -> Unit,
     onOpenManage: () -> Unit,
     onAgent: (Project, Workspace, String) -> Unit = { _, _, _ -> },
+    gatewayBase: String? = null,
+    onIncomingSession: ((String, ResolvedScheduledConversation) -> Unit)? = null,
 ) {
+    var openLink by remember(gateway, gatewayBase) { mutableStateOf(false) }
     var reloadKey by remember(gateway) { mutableStateOf(0) }
     var machines by remember(gateway) { mutableStateOf<List<MachineInfo>>(emptyList()) }
     var machineError by remember(gateway) { mutableStateOf(false) }
@@ -785,11 +796,22 @@ internal fun ProjectsScreen(
         loading = false
     }
 
+    if (openLink && gatewayBase != null && onIncomingSession != null) {
+        IncomingSessionLinkDialog(gateway, gatewayBase, machines.filter { it.kind == "remote" }.map { it.id },
+            onOpen = { machine, result -> openLink = false; onIncomingSession(machine, result) },
+            onClose = { openLink = false },
+        )
+    }
     val currentMachine = machines.firstOrNull { it.id == client.defaultMachineId }
     val machineLabel = currentMachine?.name?.ifBlank { null }
         ?: if (client.defaultMachineId == LOCAL_MACHINE_ID) "本机" else client.defaultMachineId
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader("项目", serverName) {
+            if (gatewayBase != null && onIncomingSession != null) {
+                MoreActions("项目操作") { close ->
+                    DropdownMenuItem(text = { Text("打开会话链接") }, onClick = { close(); openLink = true })
+                }
+            }
             ReloadButton { reloadKey++ }
             IconButton(onClick = onOpenManage) { Icon(Icons.Rounded.Build, "管理") }
             IconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Settings, "设置") }
