@@ -35,6 +35,8 @@ data class MachineHealthInfo(
     val raw: JSONObject,
 )
 
+enum class ServerInstallKind { PI_PACKAGE, NPM_GLOBAL, LOCAL, DOCKER, DOCKER_DEV }
+
 data class ComponentStatusInfo(
     val component: String,
     val label: String,
@@ -44,6 +46,7 @@ data class ComponentStatusInfo(
     val available: Boolean,
     val stale: Boolean,
     val error: String?,
+    val installation: ServerInstallKind? = null,
 )
 
 data class ServerStatusInfo(
@@ -55,6 +58,8 @@ data class ServerStatusInfo(
     val updateAvailable: Boolean,
     val releaseError: String?,
     val messages: List<Triple<String, String, String>>,
+    val releaseCheckedAt: String? = null,
+    val releaseSkipped: Boolean = false,
 )
 
 data class PluginInfo(
@@ -164,6 +169,14 @@ private fun parseMachine(o: JSONObject): MachineInfo = MachineInfo(
     updatedAt = o.optString("updatedAt"),
 )
 
+private fun parseInstallKind(o: JSONObject?): ServerInstallKind? = when (o?.optString("kind")) {
+    "pi-package" -> ServerInstallKind.PI_PACKAGE
+    "npm-global" -> ServerInstallKind.NPM_GLOBAL
+    "local" -> ServerInstallKind.LOCAL
+    "docker" -> if (o?.optString("dockerMode") == "dev") ServerInstallKind.DOCKER_DEV else ServerInstallKind.DOCKER
+    else -> null
+}
+
 private fun parseComponent(o: JSONObject?): ComponentStatusInfo? {
     if (o == null) return null
     return ComponentStatusInfo(
@@ -175,6 +188,7 @@ private fun parseComponent(o: JSONObject?): ComponentStatusInfo? {
         available = o.optBoolean("available"),
         stale = o.optBoolean("stale"),
         error = o.optStringOrNull("error"),
+        installation = parseInstallKind(o.optJSONObject("installation")),
     )
 }
 
@@ -277,6 +291,8 @@ suspend fun PiWebClient.serverStatus(
         latestVersion = release?.optStringOrNull("latestVersion"),
         updateAvailable = release?.optBoolean("updateAvailable") ?: false,
         releaseError = release?.optStringOrNull("error"),
+        releaseCheckedAt = release?.optStringOrNull("checkedAt"),
+        releaseSkipped = release?.optBoolean("skipped") == true,
         messages = List(messagesArray.length()) { i ->
             val o = messagesArray.optJSONObject(i) ?: JSONObject()
             Triple(o.optString("severity"), o.optString("title"), o.optString("body"))

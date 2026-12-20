@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -199,36 +200,66 @@ private fun KeyValueRow(key: String, value: String?) {
 
 @Composable
 private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
-    var reload by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf<ServerStatusInfo?>(null) }
-    var runtimeRaw by remember { mutableStateOf<String?>(null) }
-    var machineRaw by remember { mutableStateOf<String?>(null) }
+    var reload by remember(client) { mutableStateOf(0) }
+    var loading by remember(client) { mutableStateOf(true) }
+    var error by remember(client) { mutableStateOf<String?>(null) }
+    var status by remember(client) { mutableStateOf<ServerStatusInfo?>(null) }
+    var runtimeRaw by remember(client) { mutableStateOf<String?>(null) }
+    var machineRaw by remember(client) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(client, reload) {
+    val request = reload
+    LaunchedEffect(client, request) {
+        if (reload != request) return@LaunchedEffect
         loading = true
         error = null
+        status = null
+        runtimeRaw = null
+        machineRaw = null
         try {
-            status = client.serverStatus(refresh = reload > 0)
-            runtimeRaw = runCatching {
+            val current = client.serverStatus(refresh = request > 0)
+            ensureActive()
+            if (reload != request) return@LaunchedEffect
+            status = current
+            loading = false
+            val runtime = readOptionalDiagnostics {
                 if (client.defaultMachineId == "local") client.serverRuntimeRaw().toString(2)
-                else client.machineRuntimeRaw(client.defaultMachineId, reload > 0).toString(2)
-            }.getOrNull()
-            machineRaw = runCatching { client.machineStatusRaw().toString(2) }.getOrNull()
+                else client.machineRuntimeRaw(client.defaultMachineId, request > 0).toString(2)
+            }
+            ensureActive()
+            if (reload != request) return@LaunchedEffect
+            runtimeRaw = runtime
+            val machine = readOptionalDiagnostics { client.machineStatusRaw().toString(2) }
+            ensureActive()
+            if (reload != request) return@LaunchedEffect
+            machineRaw = machine
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            error = e.message
+            ensureActive()
+            if (reload != request) return@LaunchedEffect
+            error = e.message ?: "无法读取服务器状态"
         }
-        loading = false
+        if (reload == request) loading = false
     }
 
-    PageScaffold("服务器状态", onBack, onReload = { reload++ }) {
+    PageScaffold("服务器状态", onBack, onReload = {
+        reload++
+        loading = true
+        error = null
+    }) {
         ErrorText(error)
         if (loading) {
             LoadingBox()
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val current = status
+                item {
+                    RawSourceClipboardAction(
+                        runtimeDiagnosticsSummary(current, client.defaultMachineId != "local"),
+                        "复制诊断摘要",
+                        "诊断摘要过长，无法复制",
+                    )
+                }
                 if (current != null) {
                     item {
                         Card(Modifier.fillMaxWidth()) {
@@ -236,16 +267,9 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                                 KeyValueRow("包", current.packageName)
                                 KeyValueRow("生成时间", current.generatedAt)
                                 KeyValueRow("最新版本", current.latestVersion)
-                                KeyValueRow(
-                                    "更新状态",
-                                    when {
-                                        // エラー時は「最新」と同時表示しない。
-                                        current.releaseError != null -> "检查失败"
-                                        current.updateAvailable -> "有更新"
-                                        current.latestVersion == null -> "未知"
-                                        else -> "最新"
-                                    },
-                                )
+                                KeyValueRow("更新状态", serverReleaseLabel(current))
+                                KeyValueRow("检查时间", current.releaseCheckedAt.takeUnless { current.releaseSkipped })
+                                if (hasKnownPiVersionDrift(current)) Text("Web 和 Session daemon 使用不同的 Pi 版本")
                                 KeyValueRow("版本检查错误", current.releaseError)
                             }
                         }
@@ -259,14 +283,8 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
                                     KeyValueRow("运行版本", component.runtimeVersion)
                                     KeyValueRow("已安装版本", component.installedVersion)
                                     KeyValueRow("Pi 版本", component.piVersion)
-                                    KeyValueRow(
-                                        "状态",
-                                        when {
-                                            !component.available -> "不可用"
-                                            component.stale -> "旧版（需要重启）"
-                                            else -> "正常"
-                                        },
-                                    )
+                                    KeyValueRow("状态", serverComponentHealth(component))
+                                    KeyValueRow("安装方式", serverInstallLabel(component.installation))
                                     KeyValueRow("错误", component.error)
                                 }
                             }
@@ -296,6 +314,14 @@ private fun StatusPage(client: PiWebClient, onBack: () -> Unit) {
             }
         }
     }
+}
+
+private suspend fun readOptionalDiagnostics(read: suspend () -> String): String? = try {
+    read()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
 }
 
 // ---- リモートマシン ----
