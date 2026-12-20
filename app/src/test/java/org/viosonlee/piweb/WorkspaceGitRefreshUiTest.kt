@@ -34,7 +34,7 @@ import org.viosonlee.piweb.ui.WorkspaceGitScreen
 class WorkspaceGitRefreshUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
-    @Test fun automaticStatusKeepsOpenDiffWhenPathDisappearsAndStopsWhenActivityIsHidden() {
+    @Test fun automaticStatusClosesRemovedDiffAndStopsWhenActivityIsHidden() {
         MockWebServer().use { server ->
             val hidden = AtomicBoolean(false)
             val statusCount = AtomicInteger()
@@ -72,7 +72,8 @@ class WorkspaceGitRefreshUiTest {
                 shadowOf(Looper.getMainLooper()).idleFor(800, TimeUnit.MILLISECONDS)
                 missingStatus.get() > 0
             }
-            ui.onNodeWithText("+snapshot").assertExists()
+            waitText("没有待提交的文件变更。")
+            ui.onNodeWithText("+snapshot").assertDoesNotExist()
             assertEquals(0, diffAfterMissing.get())
 
             ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
@@ -84,7 +85,8 @@ class WorkspaceGitRefreshUiTest {
                 shadowOf(Looper.getMainLooper()).idle()
                 statusCount.get() > pausedCount
             }
-            ui.onNodeWithText("+snapshot").assertExists()
+            waitText("没有待提交的文件变更。")
+            ui.onNodeWithText("+snapshot").assertDoesNotExist()
             assertEquals(0, diffAfterMissing.get())
             ui.runOnUiThread { ui.activity.setContent {} }
         }

@@ -14,6 +14,7 @@ internal data class MachineNavigationSelection(
     val session: String? = null,
     val terminal: String? = null,
     val files: RememberedFileLocation? = null,
+    val git: RememberedGitChange? = null,
 ) {
     internal val valid: Boolean
         get() = validNavigationId(machine) && validNavigationId(project) && validNavigationId(workspace) &&
@@ -22,7 +23,8 @@ internal data class MachineNavigationSelection(
             } == true else session == null) &&
             (terminal == null || (landing == NavigationLanding.Terminal && validNavigationId(terminal))) &&
             (files == null || (landing == NavigationLanding.Files &&
-                rememberedFileLocation(files.directory, files.preview) == files))
+                rememberedFileLocation(files.directory, files.preview) == files)) &&
+            (git == null || (landing == NavigationLanding.Git && validRememberedGitPath(git.path)))
 }
 
 /** Task-scoped value for saved instance state. It does not select a server or authorize remote I/O. */
@@ -58,6 +60,7 @@ internal class MachineNavigationMemory private constructor(
                     if (item.terminal != null) put("terminal", item.terminal)
                     if (item.files != null) put("files", JSONObject().put("directory", item.files.directory)
                         .apply { if (item.files.preview != null) put("preview", item.files.preview) })
+                    if (item.git != null) put("gitDiff", item.git.path)
                 })
         }
         return JSONObject().put("version", 1).put("connection", owner.toString()).put("rows", rows).toString()
@@ -91,10 +94,14 @@ internal class MachineNavigationMemory private constructor(
                     if (file.length() != (if (preview == null) 1 else 2)) return null
                     rememberedFileLocation(directory, preview) ?: return null
                 } else null
+                val git = if (r.has("gitDiff")) {
+                    val path = r.opt("gitDiff") as? String ?: return null
+                    RememberedGitChange(path)
+                } else null
                 val required = 4 + (if (session != null) 1 else 0) + (if (terminal != null) 1 else 0) +
-                    (if (files != null) 1 else 0)
+                    (if (files != null) 1 else 0) + (if (git != null) 1 else 0)
                 if (r.length() != required) return null
-                val item = MachineNavigationSelection(machine, project, workspace, page, session, terminal, files)
+                val item = MachineNavigationSelection(machine, project, workspace, page, session, terminal, files, git)
                 if (!item.valid || next.put(machine, item) != null) return null
             }
             return MachineNavigationMemory(known.owner, next)

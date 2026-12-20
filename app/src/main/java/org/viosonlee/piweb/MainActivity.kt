@@ -178,7 +178,10 @@ private sealed interface Screen {
         val project: Project, val workspace: Workspace,
         val initialLocation: RememberedFileLocation? = null, val latestLocation: RememberedFileLocation? = initialLocation,
     ) : Screen
-    data class Git(val project: Project, val workspace: Workspace) : Screen
+    data class Git(
+        val project: Project, val workspace: Workspace,
+        val initialDiff: RememberedGitChange? = null, val latestDiff: RememberedGitChange? = initialDiff,
+    ) : Screen
     data class Terminal(
         val project: Project, val workspace: Workspace,
         val initialTerminal: String? = null, val lastTerminal: String? = initialTerminal,
@@ -328,7 +331,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                                     Screen.Sessions(result.project, result.workspace)
                                 } else Screen.Terminal(result.project, result.workspace, initialTerminal = terminal)
                             }
-                            NavigationLanding.Git -> Screen.Git(result.project, result.workspace)
+                            NavigationLanding.Git -> Screen.Git(result.project, result.workspace, initialDiff = result.git)
                         }
                     }
                 }
@@ -374,7 +377,8 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             NavigationLanding.Files, files = current.latestLocation)
         is Screen.Terminal -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id,
             NavigationLanding.Terminal, terminal = current.lastTerminal)
-        is Screen.Git -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Git)
+        is Screen.Git -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id,
+            NavigationLanding.Git, git = current.latestDiff)
         else -> null
     }
     SideEffect {
@@ -547,6 +551,18 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         }
         is Screen.Git -> org.viosonlee.piweb.ui.WorkspaceGitScreen(
             client = client, project = current.project, workspace = current.workspace,
+            initialDiff = current.initialDiff,
+            onDiffChanged = { diff ->
+                val owner = screen as? Screen.Git
+                if (owner != null && owner.project.id == current.project.id && owner.workspace.id == current.workspace.id &&
+                    currentGateway === gateway && selectedProfile?.readingIncarnation == navigationOwner &&
+                    machineId == client.defaultMachineId && owner.latestDiff != diff) {
+                    screen = owner.copy(latestDiff = diff)
+                    recordNavigation(navigationOwner, MachineNavigationSelection(
+                        machineId, owner.project.id, owner.workspace.id, NavigationLanding.Git, git = diff,
+                    ))
+                }
+            },
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
         )
         is Screen.Terminal -> TerminalScreen(

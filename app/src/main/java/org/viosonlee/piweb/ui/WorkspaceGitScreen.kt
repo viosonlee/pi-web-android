@@ -69,11 +69,15 @@ import org.viosonlee.piweb.api.unifiedGitPreview
 @Composable
 internal fun WorkspaceGitScreen(
     client: PiWebClient, project: Project, workspace: Workspace,
-    refreshIntervalMillis: Long = 8_000L, onBack: () -> Unit,
+    refreshIntervalMillis: Long = 8_000L,
+    initialDiff: RememberedGitChange? = null,
+    onDiffChanged: (RememberedGitChange?) -> Unit = {},
+    onBack: () -> Unit,
 ) {
     val api = remember(client, project.id, workspace.id) { WorkspaceGitApi(client, project.id, workspace.id) }
     var status by remember(api) { mutableStateOf<WorkspaceGitStatus?>(null) }
     var selected by remember(api) { mutableStateOf<WorkspaceGitFile?>(null) }
+    var rememberedSelection by remember(api) { mutableStateOf(initialDiff) }
     var statusEpoch by remember(api) { mutableStateOf(0L) }
     var diffEpoch by remember(api) { mutableStateOf(0L) }
     var staged by remember(api) { mutableStateOf(false) }
@@ -132,6 +136,21 @@ internal fun WorkspaceGitScreen(
                             status = next
                             error = null
                             loadedStatus = true
+                            if (diffTicket == diffEpoch && selected === file) {
+                                val restore = rememberedSelection
+                                rememberedSelection = null
+                                if (restore != null && file == null) {
+                                    next.restoreRememberedGitChange(restore)?.let { verified ->
+                                        selected = verified
+                                        staged = verified.defaultStagedDiff()
+                                        requestDiff(true)
+                                    }
+                                } else if (file != null) {
+                                    val stillPresent = next.restoreRememberedGitChange(RememberedGitChange(file.path))
+                                    if (stillPresent == null) closeDiff()
+                                    else if (stillPresent != file) selected = stillPresent
+                                }
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -169,6 +188,12 @@ internal fun WorkspaceGitScreen(
             if (owner == null) watch()
             else owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() }
         }
+    }
+
+    val rememberedPath = selected?.path?.takeIf(::validRememberedGitPath)
+    val statusKnown = status != null && rememberedSelection == null
+    androidx.compose.runtime.SideEffect {
+        if (statusKnown) onDiffChanged(rememberedPath?.let(::RememberedGitChange))
     }
 
     val file = selected
@@ -238,7 +263,8 @@ internal fun WorkspaceGitScreen(
                     }
                     is GitChangeRow.File -> GitChangeFileRow(row, inset, !loading) {
                         selected = row.change
-                        staged = row.change.workingTree == GitState.UNMODIFIED && row.change.index != GitState.UNMODIFIED
+                        rememberedSelection = null
+                        staged = row.change.defaultStagedDiff()
                         requestDiff(true)
                     }
                 }

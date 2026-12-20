@@ -16,6 +16,7 @@ internal sealed interface MachineNavigationVerification {
         val session: SessionInfo? = null,
         val terminalId: String? = null,
         val files: RememberedFileLocation? = null,
+        val git: RememberedGitChange? = null,
     ) : MachineNavigationVerification
 }
 
@@ -31,7 +32,7 @@ internal suspend fun PiWebClient.verifyMachineNavigation(
     } ?: return MachineNavigationVerification.Missing
     currentCoroutineContext().ensureActive()
     if (hint.landing != NavigationLanding.Chat) {
-        return MachineNavigationVerification.Verified(project, workspace, hint.landing, terminalId = hint.terminal, files = hint.files)
+        return MachineNavigationVerification.Verified(project, workspace, hint.landing, terminalId = hint.terminal, files = hint.files, git = hint.git)
     }
     val session = sessions(workspace.path).singleOrNull {
         it.id == hint.session && it.cwd == workspace.path

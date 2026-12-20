@@ -65,4 +65,14 @@ class MachineNavigationMemoryTest {
         assertSame(saved, saved.remember(a, selection.copy(landing = NavigationLanding.Git)))
         assertSame(saved, saved.remember(a, selection.copy(files = RememberedFileLocation("dir", "elsewhere/f"))))
     }
+
+    @Test fun gitDiffLocationRoundTripsOnlyOnItsOwnPanel() {
+        val item = MachineNavigationSelection("far", "p", "w", NavigationLanding.Git,
+            git = RememberedGitChange("docs/差分.md"))
+        val memory = blank().remember(a, item)
+        assertEquals(item, MachineNavigationMemory.decode(memory.encode(), a)?.latest(a, "far"))
+        assertNull(MachineNavigationMemory.decode(memory.encode(), a)?.latest(a, "local"))
+        assertSame(memory, memory.remember(a, item.copy(landing = NavigationLanding.Files)))
+        assertSame(memory, memory.remember(a, item.copy(git = RememberedGitChange("../other"))))
+    }
 }
