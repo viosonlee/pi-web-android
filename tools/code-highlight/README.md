@@ -7,7 +7,7 @@ Run offline once the pinned archive is available:
 ```sh
 python3 build-highlight-bundle.py highlight.js-11.12.0.tgz highlight-spans-adapter.js .
 node --test highlight-spans-adapter.test.cjs
-gzip -n -9 -c pi-web-highlight-common-11.12.0.js > ../../app/src/main/assets/highlight/pi-web-highlight-common-11.12.0.js.gz
+gzip -n -9 -c pi-web-highlight-common-11.12.0.js > ../../app/src/main/assets/highlight/pi-web-highlight-common-11.12.0.js.pack
 ```
 
 Download source only from the official [versioned npm tarball](https://registry.npmjs.org/highlight.js/-/highlight.js-11.12.0.tgz). The generator verifies the pinned integrity before reading any entry and writes only `pi-web-highlight-common-11.12.0.js` and its byte-for-byte official `BSD-3-Clause-highlight.js.txt`. A reproduction was compared byte-for-byte (also confirming its license), and a modified archive was rejected before output.
@@ -16,7 +16,9 @@ Download source only from the official [versioned npm tarball](https://registry.
 | --- | ---: | --- |
 | `pi-web-highlight-common-11.12.0.js` | 384258 | `ca0a69a3db979f950ecad456835fe3a457a7d53ea85810e1738751c863ddc001` |
 | `BSD-3-Clause-highlight.js.txt` | 1514 | `6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490` |
-| Android gzip asset | | `579297fba5f1c661c988baa28d835229d2b478ca4ad3aea3cd0ef1162e72d9ce` |
+| Android gzip asset (`.js.pack`) | 102558 | `579297fba5f1c661c988baa28d835229d2b478ca4ad3aea3cd0ef1162e72d9ce` |
+
+The packaged filename ends in `.pack` so the Android asset merger preserves the gzip bytes instead of unpacking and renaming a `.gz` input. Android reads the filename supplied by Gradle's BuildConfig and assembly verifies the final APK entry has the exact committed bytes.
 
 Call `globalThis.piWebHighlightSpans(source, explicitLanguage, fileBasename)` with three data arguments, never an interpolated script body. The optional last argument must be a basename, not a URL, server or workspace path. The adapter returns a JSON **string** containing ordered disjoint neutral UTF-16 triples, or `null` to keep the raw view. Empty `"[]"` means the grammar was known and returned no colored ranges. Grammar selection uses an explicit known language or alias, then basename suffix only when explicit grammar is unknown. A known plaintext alias always suppresses fallback. No autodetection; Mermaid is intentionally not part of this asset.
 

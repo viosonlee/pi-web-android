@@ -161,7 +161,7 @@
 - 文本文件只在完整的原文预览里提供一键复制；不把截断结果、二进制或编辑器的未保存内容当成完整文件。超过 100,000 个 UTF-16 单位时仍能浏览，明确提示不能一键复制。Android 13+ 会给剪贴板内容加敏感标记，要求系统不要显示内容预览。
 - 内置代码高亮只根据网关与所选机器的生命周期清单决定是否可用，不下载或执行服务器插件脚本。闭合围栏和完整文本预览使用 APK 固定的 Highlight.js 11.12.0 common，通过 AndroidX JavaScriptEngine 独立沙箱处理已转义源码（只作为字符串数据）；显示层只采用有界、合法的原生样式区间，原文和复制内容不变。不支持的设备、机器清单或语言直接保留原文，不向外发送源码。
 - 生命周期清单中的每条声明必须有原版要求的非空 module 字段，但 Android 从不解析或请求该地址。短暂校验失败保留原文，后续代码块可在 2 秒退避后重新校验；没有持久轮询。
-- 可用 Android 测试设备上执行严格的 APK 内置引擎校验：`./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.viosonlee.piweb.ui.OfflineCodeHighlighterDeviceTest -Pandroid.testInstrumentationRunnerArguments.requireJavaScriptProvider=true`。WebView provider 不支持时严格检查失败，不把跳过视作通过。
+- 构建时核对最终 APK 的高亮资源路径和字节，避免 Android 处理 `.gz` 资源时自动解包改名导致高亮始终回退。可用 Android 测试设备上执行严格的 APK 内置引擎校验：`./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.viosonlee.piweb.ui.OfflineCodeHighlighterDeviceTest -Pandroid.testInstrumentationRunnerArguments.requireJavaScriptProvider=true`。WebView provider 不支持时严格检查失败，不把跳过视作通过。
 - 尚未移植嵌套围栏增强、动态注册语法、原文与 Mermaid 图表切换；真实设备的沙箱支持、样式及剪贴板仍待验证。
 
 ### 独立复审：归档、通知、上传目录和工作树

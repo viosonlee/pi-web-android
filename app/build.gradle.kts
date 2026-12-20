@@ -1,3 +1,6 @@
+import com.android.build.api.artifact.SingleArtifact
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +8,8 @@ plugins {
 }
 
 // 私有リポジトリの Releases に匿名でアクセスしない。更新元は配布側が指定する。
+// Android's asset merger treats a final .gz as a directive to unpack/rename.
+val highlightAssetPath = "highlight/pi-web-highlight-common-11.12.0.js.pack"
 val updateFeedUrl = providers.gradleProperty("piwebUpdateFeedUrl").orElse("").get()
 require(updateFeedUrl.isEmpty() || Regex("""https://[A-Za-z0-9._~:/%+-]+""").matches(updateFeedUrl)) {
     "piwebUpdateFeedUrl must be an HTTPS URL without embedded credentials"
@@ -20,6 +25,7 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "OFFLINE_HIGHLIGHT_ASSET", "\"$highlightAssetPath\"")
         versionCode = 10
         versionName = "0.3.3"
         manifestPlaceholders["appLabel"] = "PI WEB"
@@ -62,6 +68,37 @@ android {
         compose = true
         buildConfig = true
     }
+}
+
+// Verify the actual installed asset, not just the source file or Gradle's merged input.
+androidComponents.onVariants { variant ->
+    val taskSuffix = variant.name.replaceFirstChar { it.uppercaseChar() }
+    val apkDirectory = variant.artifacts.get(SingleArtifact.APK)
+    val expectedAsset = layout.projectDirectory.file("src/main/assets/$highlightAssetPath")
+    val packagedPath = "assets/$highlightAssetPath"
+    val verify = tasks.register("verify${taskSuffix}HighlightAsset") {
+        inputs.dir(apkDirectory)
+        inputs.file(expectedAsset)
+        doLast {
+            val apks = apkDirectory.get().asFile.listFiles { candidate ->
+                candidate.isFile && candidate.extension == "apk"
+            }.orEmpty()
+            check(apks.isNotEmpty()) { "No APKs to verify for ${variant.name}" }
+            val expected = expectedAsset.asFile.readBytes()
+            for (apk in apks) {
+                ZipFile(apk).use { contents ->
+                    val entry = checkNotNull(contents.getEntry(packagedPath)) {
+                        "Offline highlighter missing from ${apk.name}: $packagedPath"
+                    }
+                    val bytes = contents.getInputStream(entry).use { it.readNBytes(expected.size + 1) }
+                    check(bytes.contentEquals(expected)) {
+                        "Offline highlighter bytes differ in ${apk.name}: $packagedPath"
+                    }
+                }
+            }
+        }
+    }
+    tasks.matching { it.name == "assemble$taskSuffix" }.configureEach { dependsOn(verify) }
 }
 
 dependencies {

@@ -16,12 +16,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.viosonlee.piweb.BuildConfig
 
 internal fun interface CodeHighlighter {
     suspend fun highlight(source: String, language: String?, basename: String?): List<SyntaxStyleSpan>?
 }
 
-private const val HIGHLIGHT_ASSET = "highlight/pi-web-highlight-common-11.12.0.js.gz"
 private const val MAX_ASSET_BYTES = 768 * 1024
 private const val EVALUATION_BUDGET_MS = 4_000L
 private val sandboxSlot = Mutex()
@@ -40,7 +40,7 @@ internal class OfflineCodeHighlighter(context: Context) : CodeHighlighter {
                 withTimeoutOrNull(EVALUATION_BUDGET_MS) {
                     sandboxSlot.withLock {
                         if (!JavaScriptSandbox.isSupported()) return@withLock null
-                        val bundle = appContext.assets.open(HIGHLIGHT_ASSET).use { stream ->
+                        val bundle = appContext.assets.open(BuildConfig.OFFLINE_HIGHLIGHT_ASSET).use { stream ->
                             val bytes = GZIPInputStream(stream).use { it.readCodeAsset() } ?: return@withLock null
                             bytes.decodeToString(throwOnInvalidSequence = true)
                         }
