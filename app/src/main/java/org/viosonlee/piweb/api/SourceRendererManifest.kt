@@ -59,6 +59,10 @@ internal fun parseSourceRendererManifest(machineId: String, root: JSONObject): S
         if (!pluginIdPattern.matches(id) || !seen.add(id)) return null
         val machineSpecific = if (row.has("machineSpecific")) row.opt("machineSpecific") as? Boolean ?: return null else false
         val bundled = row.opt("source") == "bundled" && row.opt("scope") == "bundled"
+        // Upstream reserves all core/runtime-owned IDs; only the official bundled namespace has an exception.
+        val upstreamBundledId = id == "pi-web" || id.startsWith("pi-web.")
+        val upstreamReservedId = upstreamBundledId || id == "core" || id == "themes" || id.startsWith("machine.")
+        if (upstreamReservedId && !(upstreamBundledId && bundled)) return null
         val hasBackend = row.has("backendRevision")
         if (hasBackend) {
             val revision = row.opt("backendRevision") as? String ?: return null

@@ -102,6 +102,7 @@ private fun WorkspaceFilesScreen(
     var reloadKey by remember { mutableStateOf(0) }
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
     var openFile by remember { mutableStateOf<FileContent?>(null) }
+    var markdownPreview by remember(client, project.id, workspace.id, workspace.path) { mutableStateOf(false) }
     var audioEntry by remember(client, project.id, workspace.id) { mutableStateOf<FileEntry?>(null) }
     var openFilePath by remember { mutableStateOf<String?>(null) }
     val openEpoch = remember { UiRequestEpoch() }
@@ -275,6 +276,8 @@ private fun WorkspaceFilesScreen(
             workspace = workspace,
             path = openFilePath!!,
             initial = opened,
+            markdownPreview = markdownPreview,
+            onMarkdownPreview = { markdownPreview = it },
             onBack = { back() },
         )
         }
@@ -458,6 +461,8 @@ private fun FileEditor(
     workspace: Workspace,
     path: String,
     initial: FileContent,
+    markdownPreview: Boolean,
+    onMarkdownPreview: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -468,6 +473,8 @@ private fun FileEditor(
     var error by remember(path) { mutableStateOf<String?>(null) }
     var savedNote by remember(path) { mutableStateOf<String?>(null) }
     val previewOnly = initial.binary || initial.mediaType == "image" || initial.mediaType == "pdf" || initial.truncated
+
+    val canPreviewMarkdown = !initial.binary && initial.mediaType == "markdown"
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(path.substringAfterLast('/'), listOfNotNull(
@@ -510,6 +517,11 @@ private fun FileEditor(
         if (!previewOnly && !editing) {
             RawSourceClipboardAction(text, "复制原文", "文件太长，无法一键复制")
         }
+        if (canPreviewMarkdown && !editing) {
+            TextButton(onClick = { onMarkdownPreview(!markdownPreview) }) {
+                Text(if (markdownPreview) "查看 Markdown 原文" else "预览 Markdown")
+            }
+        }
         when {
             // 画像・PDF の実バイトは file/preview から認証付きで取得する
             // （file JSON の content は空文字）。
@@ -527,16 +539,21 @@ private fun FileEditor(
                 modifier = Modifier.fillMaxSize().padding(top = 8.dp),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
             )
+            canPreviewMarkdown && markdownPreview -> MarkdownFilePreview(
+                text, initial.truncated, Modifier.fillMaxSize().padding(top = 8.dp),
+            )
             else -> Box(
-                modifier = Modifier.fillMaxSize().padding(top = 8.dp)
-                    .verticalScroll(rememberScrollState())
-                    .horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    highlightedSource(text, initial.language, path.substringAfterLast('/'), enabled = !previewOnly),
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
+                MermaidPreviewPanel(text, filename = path.substringAfterLast('/'), complete = !previewOnly) {
+                    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        Text(
+                            highlightedSource(text, initial.language, path.substringAfterLast('/'), enabled = !previewOnly),
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
             }
         }
     }

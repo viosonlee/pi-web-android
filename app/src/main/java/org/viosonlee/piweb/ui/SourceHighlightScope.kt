@@ -33,7 +33,17 @@ internal fun SourceHighlightScope(client: PiWebClient, content: @Composable () -
             if (availability.isEligible()) engine.highlight(source, language, basename) else null
         }
     }
-    CompositionLocalProvider(LocalCodeHighlighter provides highlighter, content = content)
+    val mermaid = remember(client) {
+        val availability = SourceRendererEligibilityCache {
+            client.sourceRendererAvailability()[SourceRenderer.MERMAID]
+        }
+        MermaidPreviewScope(availability::isEligible, NativeMermaidSurface)
+    }
+    CompositionLocalProvider(
+        LocalCodeHighlighter provides highlighter,
+        LocalMermaidPreviewScope provides mermaid,
+        content = content,
+    )
 }
 
 @Composable

@@ -90,6 +90,20 @@ class SourceRendererManifestTest {
         ).forEach { assertNull(parseSourceRendererManifest("local", it)) }
     }
 
+    @Test fun malformedReservedIdsInvalidateTheEntireManifestBeforeResolvingBuiltInAdapters() {
+        val known = plugin("mermaid")
+        for (bad in listOf(plugin("core"), plugin("themes"), plugin("machine.fixture"),
+            plugin("pi-web", bundled = false), plugin("pi-web.fixture", bundled = false),
+            plugin("pi-web.fixture").put("scope", "global"))) {
+            val invalid = parseSourceRendererManifest("local", root(known, bad))
+            assertNull(bad.toString(), invalid)
+            assertEquals(bad.toString(), RawOnly(UNVERIFIED_MANIFEST), resolveSourceRenderer(MERMAID, "local", invalid))
+        }
+        val valid = manifest("local", known, plugin("pi-web"), plugin("pi-web.fixture"),
+            plugin("machine-catalog", bundled = false))
+        assertEquals(Eligible(GATEWAY), resolveSourceRenderer(MERMAID, "local", valid))
+    }
+
     @Test fun inspectsOnlyDeclarationMetadataAndDoesNotUseCatalogEnabledFlag() {
         val absentFlag = plugin("mermaid").apply { remove("machineSpecific") }
         val withOpaqueField = JSONObject(absentFlag.toString())

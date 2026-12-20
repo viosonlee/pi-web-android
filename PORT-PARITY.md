@@ -64,7 +64,7 @@
 |---|---|---|
 | Terminal / Files / Git | 终端、文件、Git 变化和检查 | 终端及文件已有部分能力；原生 Git 面板已有状态和单文件差异 |
 | Audio | 文件音频预览、播放、跳转进度及下载回退 | 待做；复用上游鉴权和 Range 读取，原生播放；不需要录音权限 |
-| Mermaid / Code Highlight | 在对应代码块按需看图、保留原文复制、语法高亮 | 原生源码及复制；固定内置高亮（待真机）；Mermaid 图表及外部插件扩展仍待做 |
+| Mermaid / Code Highlight | 在对应代码块按需看图、保留原文复制、语法高亮 | 原生源码及复制；固定内置高亮和离线 Mermaid 图表（待真机）；外部插件扩展仍待做 |
 | Info / Updates | 在原版查看主机信息和更新运行时 | 主机基本状态已有，逐项核对；Android 安装包更新不等于更新服务端 |
 | Workspace Tasks / Workflows | 运行项目任务；查看并操作已配置的原版工作流 | 任务已接入，Workflows 已接建树，其他工作流待补 |
 | Scheduled Tasks / Relays | 查看定时调度与运行记录；原版支持的会话协作/转发 | 定时任务已接入，Relays 只读工作区面板与会话标签直达已接入 |
@@ -187,7 +187,10 @@
 - 内置代码高亮只根据网关与所选机器的生命周期清单决定是否可用，不下载或执行服务器插件脚本。闭合围栏和完整文本预览使用 APK 固定的 Highlight.js 11.12.0 common，通过 AndroidX JavaScriptEngine 独立沙箱处理已转义源码（只作为字符串数据）；显示层只采用有界、合法的原生样式区间，原文和复制内容不变。不支持的设备、机器清单或语言直接保留原文，不向外发送源码。
 - 生命周期清单中的每条声明必须有原版要求的非空 module 字段，但 Android 从不解析或请求该地址。短暂校验失败保留原文，后续代码块可在 2 秒退避后重新校验；没有持久轮询。
 - 构建时核对最终 APK 的高亮资源路径和字节，避免 Android 处理 `.gz` 资源时自动解包改名导致高亮始终回退。可用 Android 测试设备上执行严格的 APK 内置引擎校验：`./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.viosonlee.piweb.ui.OfflineCodeHighlighterDeviceTest -Pandroid.testInstrumentationRunnerArguments.requireJavaScriptProvider=true`。WebView provider 不支持时严格检查失败，不把跳过视作通过。
-- 尚未移植嵌套围栏增强、动态注册语法、原文与 Mermaid 图表切换；真实设备的沙箱支持、样式及剪贴板仍待验证。
+- Mermaid 仅在所选机器的清单确认支持时提供手动图表入口，支持闭合的 Mermaid 围栏和完整的 .mmd/.mermaid 文件；原文和复制仍可用。引擎来自固定原版包，宿主只读取 APK 里的固定资源、禁止外网与应用凭证，不执行服务器提供的插件脚本；图表按惰性图像呈现，错误保留原文。
+- 保留插件 ID 的无效声明使整份清单失效，不能悄悄启用任何原生源码增强。图表只以惰性图像和纯文本可访问标签呈现；WebView 闭合或调用失败时保持原文。
+- 流程图、时序图、ELK 和无效文本结果已在隔离桌面 Chromium 验证；Android WebView 独立设备测试仍未运行。独立原生 Mermaid 语法视图也只在同机插件可用时展示，不启动 WebView，原文和复制不受影响。过密源码达到移动端样式预算后，余下部分保持原文。嵌套围栏增强和任意第三方渲染器尚未对齐；真实设备仍需验证沙箱、样式及剪贴板。
+- 原版识别出的 Markdown 文档默认原文，可选择格式预览并在同一工作区面板记住选择。原文复制不依赖视图。排版不执行 HTML、不请求外部内联图片，闭合 Mermaid 围栏使用同一个本地渲染器。截断文档允许读已取得的排版，仍明确提示截断，不允许编辑、全量复制或启动围栏增强。通用插件渲染和将文件模式分享到原版链接尚未对齐。
 
 ### 独立复审：归档、通知、上传目录和工作树
 

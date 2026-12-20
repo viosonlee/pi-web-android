@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -32,6 +34,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.viosonlee.piweb.api.AskAnswerInfo
 import org.viosonlee.piweb.api.AskRequestInfo
 import org.viosonlee.piweb.api.ModelInfo
@@ -68,64 +73,90 @@ import org.viosonlee.piweb.api.SlashCommandInfo
 fun MarkdownText(text: String, modifier: Modifier = Modifier) {
     val blocks = remember(text) { parseMarkdownSourceBlocks(text) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (block in blocks) {
-            if (block is MarkdownSourceBlock.Fence) {
-                MarkdownCodeSource(block)
-                continue
+        for (block in blocks) MarkdownBlock(block)
+    }
+}
+
+/** Virtualize full documents independently of the chat's parent scroll container. */
+@Composable
+internal fun MarkdownFilePreview(text: String, truncated: Boolean, modifier: Modifier = Modifier) {
+    var loaded by remember(text) { mutableStateOf<List<MarkdownSourceBlock>?>(null) }
+    LaunchedEffect(text) {
+        loaded = withContext(Dispatchers.Default) { parseMarkdownSourceBlocks(text) }
+    }
+    val blocks = loaded ?: run {
+        Text("正在生成 Markdown 预览…", modifier)
+        return
+    }
+    LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(blocks) { block ->
+            MarkdownBlock(block, allowEnhancements = !truncated, omitInlineImages = true)
+        }
+    }
+}
+
+@Composable
+private fun MarkdownBlock(
+    block: MarkdownSourceBlock,
+    allowEnhancements: Boolean = true,
+    omitInlineImages: Boolean = false,
+) {
+    if (block is MarkdownSourceBlock.Fence) {
+        MarkdownCodeSource(block, allowEnhancements)
+        return
+    }
+    fun styled(content: String) = inlineMarkdown(content, omitInlineImages)
+    val line = (block as MarkdownSourceBlock.Prose).line
+    when {
+        line.isBlank() -> Unit
+        line.trim() == "---" || line.trim() == "***" || line.trim() == "___" -> {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        }
+        line.startsWith("#") -> {
+            val level = line.takeWhile { it == '#' }.length.coerceAtMost(6)
+            val content = line.drop(level).trim()
+            Text(
+                styled(content),
+                fontSize = when (level) {
+                    1 -> 22.sp
+                    2 -> 19.sp
+                    3 -> 17.sp
+                    else -> 15.sp
+                },
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        line.startsWith("> ") || line == ">" -> {
+            Row {
+                Box(
+                    modifier = Modifier.padding(end = 8.dp)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 1.5.dp, vertical = 10.dp),
+                )
+                Text(
+                    styled(line.removePrefix(">").trim()),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 15.sp,
+                )
             }
-            val line = (block as MarkdownSourceBlock.Prose).line
-            when {
-                line.isBlank() -> Unit
-                line.trim() == "---" || line.trim() == "***" || line.trim() == "___" -> {
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                }
-                line.startsWith("#") -> {
-                    val level = line.takeWhile { it == '#' }.length.coerceAtMost(6)
-                    val content = line.drop(level).trim()
-                    Text(
-                        inlineMarkdown(content),
-                        fontSize = when (level) {
-                            1 -> 22.sp
-                            2 -> 19.sp
-                            3 -> 17.sp
-                            else -> 15.sp
-                        },
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                line.startsWith("> ") || line == ">" -> {
-                    Row {
-                        Box(
-                            modifier = Modifier.padding(end = 8.dp)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 1.5.dp, vertical = 10.dp),
-                        )
-                        Text(
-                            inlineMarkdown(line.removePrefix(">").trim()),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 15.sp,
-                        )
-                    }
-                }
-                isListItem(line) -> {
-                    val indent = line.takeWhile { it == ' ' }.length / 2
-                    val marker = listMarker(line)
-                    Row(modifier = Modifier.padding(start = (indent * 16).dp)) {
-                        Text(marker, fontSize = 15.sp, modifier = Modifier.padding(end = 6.dp))
-                        Text(inlineMarkdown(listContent(line)), fontSize = 15.sp)
-                    }
-                }
-                else -> {
-                    Text(inlineMarkdown(line), fontSize = 15.sp)
-                }
+        }
+        isListItem(line) -> {
+            val indent = line.takeWhile { it == ' ' }.length / 2
+            val marker = listMarker(line)
+            Row(modifier = Modifier.padding(start = (indent * 16).dp)) {
+                Text(marker, fontSize = 15.sp, modifier = Modifier.padding(end = 6.dp))
+                Text(styled(listContent(line)), fontSize = 15.sp)
             }
+        }
+        else -> {
+            Text(styled(line), fontSize = 15.sp)
         }
     }
 }
 
 /** Native raw-source baseline. Only closed blocks may offer an enhanced view in future. */
 @Composable
-private fun MarkdownCodeSource(block: MarkdownSourceBlock.Fence) {
+private fun MarkdownCodeSource(block: MarkdownSourceBlock.Fence, allowEnhancements: Boolean) {
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)) {
         if (block.language != null || block.source.isNotEmpty()) {
             Row(
@@ -142,9 +173,11 @@ private fun MarkdownCodeSource(block: MarkdownSourceBlock.Fence) {
                 RawSourceClipboardAction(block.source, "复制代码", "代码太长，无法一键复制")
             }
         }
-        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp)) {
-            Text(highlightedSource(block.source, block.language, enabled = block.closed),
-                fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+        MermaidPreviewPanel(block.source, marker = block.language, complete = block.closed && allowEnhancements) {
+            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp)) {
+                Text(highlightedSource(block.source, block.language, enabled = block.closed && allowEnhancements),
+                    fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            }
         }
     }
 }
@@ -190,7 +223,7 @@ private fun listContent(line: String): String {
 }
 
 /** 行内装飾: **太字** / *斜体* / _斜体_ / `コード` / [テキスト](URL) / ~~取り消し~~。 */
-private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+private fun inlineMarkdown(text: String, omitImages: Boolean = false): AnnotatedString = buildAnnotatedString {
     var i = 0
     while (i < text.length) {
         when {
@@ -198,7 +231,7 @@ private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString
                 val end = text.indexOf("**", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        append(inlineMarkdown(text.substring(i + 2, end)))
+                        append(inlineMarkdown(text.substring(i + 2, end), omitImages))
                     }
                     i = end + 2
                 } else {
@@ -210,7 +243,7 @@ private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        append(inlineMarkdown(text.substring(i + 2, end)))
+                        append(inlineMarkdown(text.substring(i + 2, end), omitImages))
                     }
                     i = end + 2
                 } else {
@@ -232,6 +265,14 @@ private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString
                     append('`')
                     i++
                 }
+            }
+            omitImages && text.startsWith("![", i) -> {
+                val separator = text.indexOf("](", i + 2)
+                val end = if (separator < 0) -1 else text.indexOf(')', separator + 2)
+                if (end >= 0) {
+                    append("［已省略图片］")
+                    i = end + 1
+                } else { append('!'); i++ }
             }
             text[i] == '[' -> {
                 val closeBracket = text.indexOf("](", i + 1)

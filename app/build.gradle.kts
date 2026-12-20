@@ -98,7 +98,34 @@ androidComponents.onVariants { variant ->
             }
         }
     }
-    tasks.matching { it.name == "assemble$taskSuffix" }.configureEach { dependsOn(verify) }
+    val mermaidPaths = listOf(
+        "index.html", "frame.html", "host.js", "host.css", "mermaid-engine.js.pack",
+        "mermaid-engine.licenses.md", "PI-WEB-LICENSE",
+    )
+    val mermaidAssets = mermaidPaths.map { layout.projectDirectory.file("src/main/assets/mermaid/$it") }
+    val verifyMermaid = tasks.register("verify${taskSuffix}MermaidAssets") {
+        inputs.dir(apkDirectory)
+        inputs.files(mermaidAssets)
+        doLast {
+            val apks = apkDirectory.get().asFile.listFiles { candidate ->
+                candidate.isFile && candidate.extension == "apk"
+            }.orEmpty()
+            check(apks.isNotEmpty()) { "No APKs to verify for ${variant.name}" }
+            apks.forEach { apk ->
+                ZipFile(apk).use { contents ->
+                    mermaidPaths.zip(mermaidAssets).forEach { (path, source) ->
+                        val expected = source.asFile.readBytes()
+                        val entry = checkNotNull(contents.getEntry("assets/mermaid/$path")) {
+                            "Offline Mermaid asset is missing: $path"
+                        }
+                        val bytes = contents.getInputStream(entry).use { it.readNBytes(expected.size + 1) }
+                        check(bytes.contentEquals(expected)) { "Offline Mermaid asset differs: $path" }
+                    }
+                }
+            }
+        }
+    }
+    tasks.matching { it.name == "assemble$taskSuffix" }.configureEach { dependsOn(verify, verifyMermaid) }
 }
 
 dependencies {
