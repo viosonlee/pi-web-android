@@ -96,13 +96,10 @@ suspend fun PiWebClient.readFile(
     workspaceId: String,
     path: String,
     machineId: String = defaultMachineId,
+    requireExactPath: Boolean = false,
 ): FileContent {
-    val o = JSONObject(
-        rawRequest(
-            "GET",
-            "${workspacePrefix(projectId, workspaceId, machineId)}/file?path=${enc(path)}",
-        ),
-    )
+    val route = "${workspacePrefix(projectId, workspaceId, machineId)}/file?path=${enc(path)}"
+    val o = if (requireExactPath) readConfirmedUploadPreview(route, path) else JSONObject(rawRequest("GET", route))
     return FileContent(
         path = o.optString("path", path),
         language = o.optString("language").ifBlank { null },
@@ -115,6 +112,35 @@ suspend fun PiWebClient.readFile(
         binary = o.optBoolean("binary"),
     )
 }
+
+// The pinned server reads at most 512 KiB before encoding it as JSON; allow for six-byte escapes.
+private const val MAX_CONFIRMED_UPLOAD_PREVIEW_JSON = 4L * 1024 * 1024
+
+private suspend fun PiWebClient.readConfirmedUploadPreview(route: String, expectedPath: String): JSONObject =
+    suspendCancellableCoroutine { result ->
+        val call = newScopedReadCall(route, "GET")
+        result.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                result.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                result.resumeWith(runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw PiWebException("无法打开上传结果（HTTP ${it.code}）")
+                        val bytes = it.peekBody(MAX_CONFIRMED_UPLOAD_PREVIEW_JSON + 1).bytes()
+                        if (bytes.size > MAX_CONFIRMED_UPLOAD_PREVIEW_JSON) throw PiWebException("文件预览回执过大")
+                        JSONObject(bytes.decodeToString()).also { reply ->
+                            if ((reply.opt("path") as? String) != expectedPath) {
+                                throw PiWebException("服务器未返回预期的文件路径，无法打开上传结果")
+                            }
+                        }
+                    }
+                })
+            }
+        })
+    }
 
 /**
  * プレビュー用の生バイト列取得（上流 workspaceFilePreviewPath）。

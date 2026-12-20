@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
@@ -46,6 +45,7 @@ import org.viosonlee.piweb.api.workspaceAudioMime
 import org.viosonlee.piweb.api.workspaceAudioSource
 import org.viosonlee.piweb.api.FileContent
 import org.viosonlee.piweb.api.FileEntry
+import org.viosonlee.piweb.api.FileTree
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.Project
 import org.viosonlee.piweb.api.Workspace
@@ -88,10 +88,11 @@ private fun WorkspaceFilesScreen(
 ) {
     val scope = rememberCoroutineScope()
     var currentPath by remember { mutableStateOf("") }
-    val entries = remember { mutableStateListOf<FileEntry>() }
+    var tree by remember { mutableStateOf<FileTree?>(null) }
+    val directoryTree = tree?.takeIf { it.path == currentPath }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var truncated by remember { mutableStateOf(false) }
+    var treeError by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableStateOf(0) }
     var dialog by remember { mutableStateOf<FileDialog?>(null) }
     var openFile by remember { mutableStateOf<FileContent?>(null) }
@@ -117,11 +118,19 @@ private fun WorkspaceFilesScreen(
         // 同じパスを再選択した場合も、直前のファイル選択を取り消す。
         abandonOpen()
         if (currentPath != path) {
+            dialog = null
+            tree = null
+            treeError = null
             currentPath = path
             reloadKey++
             loading = true
         }
         error = null
+    }
+
+    fun showFileDialog(next: FileDialog) {
+        abandonOpen()
+        dialog = next
     }
 
     fun openWorkspaceFile(path: String, revealUploaded: Boolean = false) {
@@ -130,11 +139,9 @@ private fun WorkspaceFilesScreen(
         error = null
         openJob = scope.launch {
             try {
-                val content = client.readFile(project.id, workspace.id, path)
+                val content = client.readFile(project.id, workspace.id, path, requireExactPath = revealUploaded)
                 if (!openEpoch.current(token)) return@launch
-                if (revealUploaded && content.path != path) {
-                    error = "服务器返回了其他文件，无法打开上传结果"
-                } else if (revealUploaded && workspaceAudioMime(path) != null) {
+                if (revealUploaded && workspaceAudioMime(path) != null) {
                     audioEntry = FileEntry(path.substringAfterLast('/'), path, "file", content.size, content.modifiedAt)
                 } else {
                     openFile = content
@@ -174,18 +181,23 @@ private fun WorkspaceFilesScreen(
     val requestedReload = reloadKey
     LaunchedEffect(client, project.id, workspace.id, requestedPath, requestedReload) {
         loading = true
-        error = null
+        treeError = null
         try {
-            val tree = client.fileTree(project.id, workspace.id, requestedPath)
+            val result = client.fileTree(project.id, workspace.id, requestedPath)
             if (requestedPath == currentPath && requestedReload == reloadKey) {
-                entries.clear()
-                entries += tree.entries
-                truncated = tree.truncated
+                if (result.path == requestedPath) tree = result
+                else {
+                    tree = null
+                    treeError = "服务器未返回预期的目录"
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (requestedPath == currentPath && requestedReload == reloadKey) error = e.message
+            if (requestedPath == currentPath && requestedReload == reloadKey) {
+                tree = null
+                treeError = e.message ?: "无法读取目录"
+            }
         }
         if (requestedPath == currentPath && requestedReload == reloadKey) loading = false
     }
@@ -255,10 +267,10 @@ private fun WorkspaceFilesScreen(
     }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         MobileHeader(project.name, "/$currentPath", ::back) {
-            ReloadButton { abandonOpen(); reloadKey++ }
-            MoreActions("新建") { close ->
-                DropdownMenuItem(text = { Text("新建文件") }, onClick = { close(); dialog = FileDialog.NewFile })
-                DropdownMenuItem(text = { Text("新建文件夹") }, onClick = { close(); dialog = FileDialog.NewFolder })
+            ReloadButton { abandonOpen(); error = null; reloadKey++ }
+            MoreActions("新建", onOpen = ::abandonOpen) { close ->
+                DropdownMenuItem(text = { Text("新建文件") }, onClick = { close(); showFileDialog(FileDialog.NewFile) })
+                DropdownMenuItem(text = { Text("新建文件夹") }, onClick = { close(); showFileDialog(FileDialog.NewFolder) })
                 DropdownMenuItem(
                     text = { Text("上传文件") },
                     enabled = upload.enabled,
@@ -282,22 +294,23 @@ private fun WorkspaceFilesScreen(
         }
         upload.notice?.let { Text(it, fontSize = 13.sp) }
         download.notice?.let { Text(it, fontSize = 13.sp) }
-        error?.let {
+        listOfNotNull(error, treeError).distinct().forEach {
             Text("错误：$it", color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
         }
-        if (truncated) {
+        if (directoryTree?.truncated == true) {
             Text("列表已截断（条数上限）", fontSize = 12.sp)
         }
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-            entries.isEmpty() -> Text("空目录。")
+            directoryTree == null -> Unit
+            directoryTree.entries.isEmpty() -> Text("空目录。")
             else -> LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(top = 8.dp),
             ) {
-                items(entries) { entry ->
+                items(directoryTree.entries) { entry ->
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable {
                             if (entry.isDirectory) {
@@ -321,13 +334,13 @@ private fun WorkspaceFilesScreen(
                                     if (entry.type == "symlink") "链接" else null,
                                 ).joinToString(" · "), style = MaterialTheme.typography.bodySmall, scroll = false)
                             }
-                            MoreActions("文件操作") { close ->
+                            MoreActions("文件操作", onOpen = ::abandonOpen) { close ->
                                 if (!entry.isDirectory) DropdownMenuItem(
                                     text = { Text("下载到设备") }, enabled = download.enabled,
                                     onClick = { close(); abandonOpen(); download.start(entry) },
                                 )
-                                DropdownMenuItem(text = { Text("重命名") }, onClick = { close(); dialog = FileDialog.Rename(entry) })
-                                DropdownMenuItem(text = { Text("删除") }, onClick = { close(); dialog = FileDialog.Delete(entry) })
+                                DropdownMenuItem(text = { Text("重命名") }, onClick = { close(); showFileDialog(FileDialog.Rename(entry)) })
+                                DropdownMenuItem(text = { Text("删除") }, onClick = { close(); showFileDialog(FileDialog.Delete(entry)) })
                             }
                         }
                     }

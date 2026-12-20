@@ -327,6 +327,136 @@ class WorkspaceUploadUiTest {
         }
     }
 
+    @Test fun delayedUploadPreviewDoesNotReplaceANewFileNameDialog() {
+        withUploadReveal(previewHeld = true) { fixture ->
+            await("父目录文件")
+            ui.onNodeWithContentDescription("新建").performClick()
+            ui.onNodeWithText("新建文件", substring = false).performClick()
+            val name = ui.onNode(hasSetTextAction())
+            name.performTextInput("仍在输入.txt")
+            name.assertTextContains("仍在输入.txt")
+
+            fixture.releasePreview.countDown()
+            assertTrue(fixture.previewReturned.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            // Continue checking after the delayed response may be delivered; one immediate
+            // negative assertion could otherwise run before a regressed client applies it.
+            assertThrows(ComposeTimeoutException::class.java) {
+                ui.waitUntil(1500) {
+                    ui.onAllNodesWithText(fixture.previewText).fetchSemanticsNodes().isNotEmpty() ||
+                        ui.onAllNodes(hasSetTextAction() and hasText("仍在输入.txt")).fetchSemanticsNodes().isEmpty()
+                }
+            }
+            name.assertTextContains("仍在输入.txt")
+            ui.onNodeWithText("取消", substring = false).performClick()
+            ui.onNodeWithText("父目录文件").assertIsDisplayed()
+            ui.onNodeWithText(fixture.previewText).assertDoesNotExist()
+        }
+    }
+
+    @Test fun failedTargetTreeDoesNotExposeRootRowsWhileUploadPreviewIsPending() {
+        withUploadReveal(previewHeld = true, treeFails = true) { fixture ->
+            ui.waitUntil(10000) {
+                ui.onAllNodesWithText("错误：", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("Sub", substring = false).assertExists()
+            ui.onNodeWithText("根目录旧文件").assertDoesNotExist()
+            ui.onNodeWithText(fixture.previewText).assertDoesNotExist()
+        }
+    }
+
+    @Test fun uploadedFileReadWithoutPathCannotOpenTheEditor() {
+        withUploadReveal(omitPreviewPath = true) { fixture ->
+            ui.waitUntil(10000) {
+                ui.onAllNodesWithText("错误：", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            await("父目录文件")
+            ui.onNodeWithText("父目录文件").assertIsDisplayed()
+            ui.onNodeWithText(fixture.previewText).assertDoesNotExist()
+            ui.onNodeWithText("编辑", substring = false).assertDoesNotExist()
+        }
+    }
+
+    private class UploadRevealFixture {
+        val folder = "Reports/Sub"
+        val path = "$folder/one.bin"
+        val previewText = "延迟返回的文件内容"
+        val releasePreview = java.util.concurrent.CountDownLatch(1)
+        val previewReturned = java.util.concurrent.CountDownLatch(1)
+        val requests = CopyOnWriteArrayList<RecordedRequest>()
+    }
+
+    private fun withUploadReveal(
+        previewHeld: Boolean = false,
+        treeFails: Boolean = false,
+        omitPreviewPath: Boolean = false,
+        verify: (UploadRevealFixture) -> Unit,
+    ) {
+        val fixture = UploadRevealFixture()
+        val one = registerDocuments()
+        val base = "/api/machines/far/projects/p/workspaces/w"
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    fixture.requests += request
+                    val url = checkNotNull(request.requestUrl)
+                    val path = url.queryParameter("path")
+                    return when (request.method to url.encodedPath) {
+                        "PUT" to "$base/file" -> if (path == fixture.path) {
+                            MockResponse().setBody("""{"path":"$path","created":true}""")
+                        } else MockResponse().setResponseCode(405)
+                        "GET" to "$base/tree" -> when (path) {
+                            "" -> MockResponse().setBody(
+                                """{"path":"","entries":[{"name":"根目录旧文件","path":"root-only.txt","type":"file"}]}""",
+                            )
+                            fixture.folder -> if (treeFails) {
+                                MockResponse().setResponseCode(500).setBody("""{"error":"目标目录读取失败"}""")
+                            } else MockResponse().setBody(
+                                """{"path":"$path","entries":[{"name":"父目录文件","path":"$path/sibling.txt","type":"file"}]}""",
+                            )
+                            else -> MockResponse().setResponseCode(404)
+                        }
+                        "GET" to "$base/file" -> if (path == fixture.path) {
+                            if (previewHeld && !fixture.releasePreview.await(25, java.util.concurrent.TimeUnit.SECONDS)) {
+                                return MockResponse().setResponseCode(504)
+                            }
+                            val body = org.json.JSONObject().put("content", fixture.previewText).put("binary", false)
+                            if (!omitPreviewPath) body.put("path", fixture.path)
+                            MockResponse().setBody(body.toString()).also { fixture.previewReturned.countDown() }
+                        } else MockResponse().setResponseCode(404)
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            try {
+                showFiles(server, uploadsFolder = fixture.folder)
+                await("根目录旧文件")
+                val launched = openPicker()
+                ui.runOnUiThread {
+                    shadowOf(ui.activity).receiveResult(launched, Activity.RESULT_OK, Intent().setData(one))
+                }
+                await("确认上传 1 个文件")
+                ui.onNodeWithText("上传", substring = false).performClick()
+                await("上传结果")
+                ui.onNodeWithText("查看首个已保存文件").performClick()
+                ui.waitUntil(10000) {
+                    fixture.requests.any {
+                        it.method == "GET" && it.requestUrl?.encodedPath == "$base/file" &&
+                            it.requestUrl?.queryParameter("path") == fixture.path
+                    }
+                }
+                verify(fixture)
+                // No name-dialog submission or other write, and no replay of the one explicit fake upload.
+                val writes = fixture.requests.filter { it.method != "GET" }
+                assertEquals(1, writes.size)
+                assertEquals("PUT", writes.single().method)
+                assertEquals(fixture.path, writes.single().requestUrl?.queryParameter("path"))
+            } finally {
+                ui.runOnUiThread { ui.activity.setContent {} }
+                fixture.releasePreview.countDown()
+            }
+        }
+    }
+
     private fun openPicker(): Intent {
         ui.onNodeWithContentDescription("新建").performClick()
         ui.onNodeWithText("上传文件").performClick()

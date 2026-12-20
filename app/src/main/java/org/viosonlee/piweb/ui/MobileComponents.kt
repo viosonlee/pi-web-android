@@ -68,11 +68,12 @@ internal fun ReloadButton(enabled: Boolean = true, reload: () -> Unit) {
 internal fun MoreActions(
     label: String,
     enabled: Boolean = true,
+    onOpen: () -> Unit = {},
     items: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(enabled = enabled, onClick = { open = true }) {
+        IconButton(enabled = enabled, onClick = { onOpen(); open = true }) {
             Icon(Icons.Rounded.MoreVert, label)
         }
         DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false }) {
