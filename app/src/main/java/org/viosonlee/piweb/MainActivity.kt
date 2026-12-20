@@ -49,6 +49,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -262,6 +263,108 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
     val gateway = remember(profile) { PiWebClient(profile) }
     var machineId by remember(gateway) { mutableStateOf(LOCAL_MACHINE_ID) }
     val client = remember(gateway, machineId) { gateway.forMachine(machineId) }
+    var navigationState by rememberSaveable { mutableStateOf("") }
+    val navigation = remember(navigationState) { NavigationTaskRegistry.decode(navigationState) ?: NavigationTaskRegistry.empty() }
+    val navigationOwner = selectedProfile?.readingIncarnation?.takeIf { currentCredentialOk }
+    var initialNavigationTried by remember(gateway, navigationOwner) { mutableStateOf(false) }
+    val navigationRequests = remember { UiRequestEpoch() }
+    val currentGateway by rememberUpdatedState(gateway)
+    val currentDestination by rememberUpdatedState(destination)
+    var navigationJob by remember { mutableStateOf<Job?>(null) }
+    var navigationNotice by remember(gateway) { mutableStateOf<String?>(null) }
+
+    fun stopNavigationRestore() {
+        navigationRequests.advance()
+        navigationJob?.cancel()
+        navigationJob = null
+    }
+
+    fun restoreMachine(selection: MachineNavigationSelection, owner: java.util.UUID) {
+        stopNavigationRestore()
+        navigationNotice = null
+        val generation = navigationRequests.advance()
+        val chosenMachine = selection.machine
+        val priorMachine = machineId
+        val candidate = {
+            navigationRequests.current(generation) && selectedProfile?.readingIncarnation == owner &&
+                currentGateway === gateway && (machineId == priorMachine || machineId == chosenMachine) &&
+                screen == Screen.Projects && currentDestination == null
+        }
+        val job = profileScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                if (!candidate()) return@launch
+                // A saved machine ID is not authority to query an unregistered remote.
+                if (chosenMachine != LOCAL_MACHINE_ID &&
+                    gateway.machines().none { it.id == chosenMachine && it.kind == "remote" }) {
+                    if (candidate()) {
+                        machineId = LOCAL_MACHINE_ID
+                        navigationNotice = "上次的机器已不可用"
+                    }
+                    return@launch
+                }
+                ensureActive()
+                if (!candidate()) return@launch
+                machineId = chosenMachine
+                val result = gateway.forMachine(chosenMachine).verifyMachineNavigation(selection)
+                ensureActive()
+                if (!candidate()) return@launch
+                when (result) {
+                    MachineNavigationVerification.Missing -> navigationNotice = "找不到上次的工作区"
+                    is MachineNavigationVerification.Verified -> {
+                        screen = when (result.landing) {
+                            NavigationLanding.Sessions -> Screen.Sessions(result.project, result.workspace)
+                            NavigationLanding.Chat -> Screen.Chat(checkNotNull(result.session), result.project, result.workspace)
+                            NavigationLanding.Files -> Screen.Files(result.project, result.workspace)
+                            NavigationLanding.Terminal -> {
+                                // Without an exact saved terminal ID, this panel would attach its first terminal.
+                                android.widget.Toast.makeText(context, "已回到工作区，请重新选择终端", android.widget.Toast.LENGTH_SHORT).show()
+                                Screen.Sessions(result.project, result.workspace)
+                            }
+                            NavigationLanding.Git -> Screen.Git(result.project, result.workspace)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (candidate()) navigationNotice = "暂时无法核对上次的工作区"
+            } finally {
+                if (navigationRequests.current(generation)) navigationJob = null
+            }
+        }
+        navigationJob = job
+        job.start()
+    }
+
+    LaunchedEffect(gateway, navigationOwner, destination) {
+        val owner = navigationOwner ?: return@LaunchedEffect
+        if (destination != null) {
+            initialNavigationTried = true
+            stopNavigationRestore()
+            return@LaunchedEffect
+        }
+        if (!initialNavigationTried) {
+            initialNavigationTried = true
+            if (screen == Screen.Projects) navigation.active(owner)?.let { restoreMachine(it, owner) }
+        }
+    }
+
+    val rememberedRoute = when (val current = screen) {
+        is Screen.Sessions -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Sessions)
+        is Screen.Chat -> if (current.catalogSession) MachineNavigationSelection(machineId, current.project.id,
+            current.workspace.id, NavigationLanding.Chat, current.session.id) else null
+        is Screen.Files -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Files)
+        is Screen.Terminal -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Terminal)
+        is Screen.Git -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Git)
+        else -> null
+    }
+    SideEffect {
+        if (rememberedRoute != null && navigationOwner != null && machineId == client.defaultMachineId) {
+            val updated = navigation.remember(navigationOwner, rememberedRoute).encode()
+            if (updated != navigationState) navigationState = updated
+        }
+    }
+
     var updates by remember { mutableStateOf<UpdateMode?>(UpdateMode.Startup) }
     var approvedResult by remember(destination) { mutableStateOf(false) }
     var resultError by remember { mutableStateOf<String?>(null) }
@@ -369,13 +472,31 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             gateway = gateway,
             client = client,
             serverName = profile.name.ifBlank { profile.baseUrl },
-            onSelectMachine = { machineId = it },
-            onOpenSettings = { screen = Screen.Settings },
-            onOpenWorkspace = { project, workspace ->
-                if (machineId == client.defaultMachineId) screen = Screen.Sessions(project, workspace)
+            onSelectMachine = { selected ->
+                if (selected == machineId) stopNavigationRestore()
+                else {
+                    val owner = navigationOwner
+                    val hint = navigation.latest(owner, selected)
+                    if (owner != null && hint != null) restoreMachine(hint, owner)
+                    else {
+                        stopNavigationRestore()
+                        navigationNotice = null
+                        machineId = selected
+                    }
+                }
             },
-            onOpenManage = { screen = Screen.Manage },
+            onOpenSettings = { stopNavigationRestore(); screen = Screen.Settings },
+            onOpenWorkspace = { project, workspace ->
+                if (machineId == client.defaultMachineId) {
+                    stopNavigationRestore()
+                    screen = Screen.Sessions(project, workspace)
+                }
+            },
+            onOpenManage = { stopNavigationRestore(); screen = Screen.Manage },
             gatewayBase = profile.baseUrl.takeIf { currentCredentialOk },
+            onBeginIncomingSession = ::stopNavigationRestore,
+            navigationRestoreNotice = navigationNotice,
+            onCancelNavigationRestore = if (navigationJob != null) ::stopNavigationRestore else null,
             onIncomingSession = { machine, verified ->
                 if (screen == Screen.Projects && currentCredentialOk) {
                     machineId = machine
@@ -383,8 +504,10 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 }
             },
             onAgent = { project, workspace, id ->
-                if (machineId == client.defaultMachineId)
+                if (machineId == client.defaultMachineId) {
+                    stopNavigationRestore()
                     screen = Screen.Chat(SessionInfo(id, workspace.path, null, "", "", 0, "", false), project, workspace, catalogSession = false)
+                }
             },
         )
         Screen.Manage -> ManageScreen(client = gateway, projectClient = client, onBack = { screen = Screen.Projects })
@@ -712,6 +835,9 @@ internal fun ProjectsScreen(
     onAgent: (Project, Workspace, String) -> Unit = { _, _, _ -> },
     gatewayBase: String? = null,
     onIncomingSession: ((String, ResolvedScheduledConversation) -> Unit)? = null,
+    onBeginIncomingSession: () -> Unit = {},
+    navigationRestoreNotice: String? = null,
+    onCancelNavigationRestore: (() -> Unit)? = null,
 ) {
     var openLink by remember(gateway, gatewayBase) { mutableStateOf(false) }
     var reloadKey by remember(gateway) { mutableStateOf(0) }
@@ -809,7 +935,7 @@ internal fun ProjectsScreen(
         MobileHeader("项目", serverName) {
             if (gatewayBase != null && onIncomingSession != null) {
                 MoreActions("项目操作") { close ->
-                    DropdownMenuItem(text = { Text("打开会话链接") }, onClick = { close(); openLink = true })
+                    DropdownMenuItem(text = { Text("打开会话链接") }, onClick = { close(); onBeginIncomingSession(); openLink = true })
                 }
             }
             ReloadButton { reloadKey++ }
@@ -835,6 +961,13 @@ internal fun ProjectsScreen(
                 }
             }
         }
+        if (onCancelNavigationRestore != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("正在恢复上次工作区…", Modifier.weight(1f))
+                TextButton(onClick = onCancelNavigationRestore) { Text("留在项目页") }
+            }
+        }
+        navigationRestoreNotice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (machineError) {
             Text("无法读取机器列表，可点「刷新」重试。", color = MaterialTheme.colorScheme.error)
         }

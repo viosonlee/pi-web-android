@@ -1,0 +1,89 @@
+package org.viosonlee.piweb.ui
+
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class NavigationLanding { Sessions, Chat, Files, Terminal, Git }
+
+internal data class MachineNavigationSelection(
+    val machine: String,
+    val project: String,
+    val workspace: String,
+    val landing: NavigationLanding,
+    val session: String? = null,
+) {
+    internal val valid: Boolean
+        get() = validNavigationId(machine) && validNavigationId(project) && validNavigationId(workspace) &&
+            if (landing == NavigationLanding.Chat) session?.let {
+                validNavigationId(it) && !it.startsWith("creating:")
+            } == true else session == null
+}
+
+/** Task-scoped value for saved instance state. It does not select a server or authorize remote I/O. */
+internal class MachineNavigationMemory private constructor(
+    private val owner: UUID,
+    private val selection: Map<String, MachineNavigationSelection>,
+) {
+    fun latest(currentOwner: UUID?, machine: String): MachineNavigationSelection? =
+        if (owner == currentOwner) selection[machine] else null
+
+    fun remember(currentOwner: UUID?, item: MachineNavigationSelection): MachineNavigationMemory {
+        if (currentOwner != owner || !item.valid) return this
+        val next = LinkedHashMap(selection)
+        next.remove(item.machine)
+        next[item.machine] = item
+        if (next.size > MAX_REMEMBERED_MACHINES) next.remove(next.keys.first())
+        val saved = MachineNavigationMemory(owner, next)
+        return if (saved.encode().length <= MAX_NAVIGATION_STATE) saved else this
+    }
+
+    fun forget(currentOwner: UUID?, machine: String): MachineNavigationMemory {
+        if (currentOwner != owner || machine !in selection) return this
+        return MachineNavigationMemory(owner, selection - machine)
+    }
+
+    fun encode(): String {
+        val rows = JSONArray()
+        for (item in selection.values) {
+            rows.put(JSONObject().put("machine", item.machine).put("project", item.project)
+                .put("workspace", item.workspace).put("landing", item.landing.name)
+                .apply { if (item.session != null) put("session", item.session) })
+        }
+        return JSONObject().put("version", 1).put("connection", owner.toString()).put("rows", rows).toString()
+    }
+
+    companion object {
+        fun empty(currentOwner: UUID?): MachineNavigationMemory? =
+            currentOwner?.takeIf { it.version() == 4 && it.variant() == 2 }?.let { MachineNavigationMemory(it, emptyMap()) }
+
+        fun decode(saved: String, currentOwner: UUID?): MachineNavigationMemory? {
+            val known = empty(currentOwner) ?: return null
+            if (saved.length > MAX_NAVIGATION_STATE) return null
+            val top = runCatching { JSONObject(saved) }.getOrNull() ?: return null
+            if (top.length() != 3 || top.opt("version") != 1 || top.opt("connection") != known.owner.toString()) return null
+            val rows = top.optJSONArray("rows") ?: return null
+            if (rows.length() > MAX_REMEMBERED_MACHINES) return null
+            val next = linkedMapOf<String, MachineNavigationSelection>()
+            for (i in 0 until rows.length()) {
+                val r = rows.optJSONObject(i) ?: return null
+                val machine = r.opt("machine") as? String ?: return null
+                val project = r.opt("project") as? String ?: return null
+                val workspace = r.opt("workspace") as? String ?: return null
+                val kind = r.opt("landing") as? String ?: return null
+                val page = NavigationLanding.entries.singleOrNull { it.name == kind } ?: return null
+                val session = if (r.has("session")) r.opt("session") as? String ?: return null else null
+                if (r.length() != if (session == null) 4 else 5) return null
+                val item = MachineNavigationSelection(machine, project, workspace, page, session)
+                if (!item.valid || next.put(machine, item) != null) return null
+            }
+            return MachineNavigationMemory(known.owner, next)
+        }
+    }
+}
+
+private const val MAX_REMEMBERED_MACHINES = 12
+private const val MAX_NAVIGATION_STATE = 12_000
+private fun validNavigationId(value: String): Boolean =
+    value.isNotBlank() && value.length <= 512 && value != "." && value != ".." &&
+        !value.any(Char::isISOControl) && Charsets.UTF_8.newEncoder().canEncode(value)
