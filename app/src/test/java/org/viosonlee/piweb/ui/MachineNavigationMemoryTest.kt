@@ -47,4 +47,13 @@ class MachineNavigationMemoryTest {
         assertNull(mem.forget(a, "machine-0").latest(a, "machine-0"))
         assertEquals("new", mem.forget(b, "machine-0").latest(a, "machine-0")?.session)
     }
+
+    @Test fun terminalIdsBelongOnlyToAnExactTerminalSurface() {
+        val terminal = MachineNavigationSelection("far", "p", "w", NavigationLanding.Terminal, terminal = "exact")
+        val valid = blank().remember(a, terminal)
+        assertEquals(terminal, MachineNavigationMemory.decode(valid.encode(), a)?.latest(a, "far"))
+        assertSame(valid, valid.remember(a, terminal.copy(landing = NavigationLanding.Files)))
+        assertSame(valid, valid.remember(a, terminal.copy(terminal = "..")))
+        assertSame(valid, valid.remember(a, terminal.copy(session = "not-a-terminal-id")))
+    }
 }

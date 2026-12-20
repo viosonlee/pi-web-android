@@ -12,12 +12,14 @@ internal data class MachineNavigationSelection(
     val workspace: String,
     val landing: NavigationLanding,
     val session: String? = null,
+    val terminal: String? = null,
 ) {
     internal val valid: Boolean
         get() = validNavigationId(machine) && validNavigationId(project) && validNavigationId(workspace) &&
-            if (landing == NavigationLanding.Chat) session?.let {
+            (if (landing == NavigationLanding.Chat) session?.let {
                 validNavigationId(it) && !it.startsWith("creating:")
-            } == true else session == null
+            } == true else session == null) &&
+            (terminal == null || (landing == NavigationLanding.Terminal && validNavigationId(terminal)))
 }
 
 /** Task-scoped value for saved instance state. It does not select a server or authorize remote I/O. */
@@ -48,7 +50,10 @@ internal class MachineNavigationMemory private constructor(
         for (item in selection.values) {
             rows.put(JSONObject().put("machine", item.machine).put("project", item.project)
                 .put("workspace", item.workspace).put("landing", item.landing.name)
-                .apply { if (item.session != null) put("session", item.session) })
+                .apply {
+                    if (item.session != null) put("session", item.session)
+                    if (item.terminal != null) put("terminal", item.terminal)
+                })
         }
         return JSONObject().put("version", 1).put("connection", owner.toString()).put("rows", rows).toString()
     }
@@ -73,8 +78,10 @@ internal class MachineNavigationMemory private constructor(
                 val kind = r.opt("landing") as? String ?: return null
                 val page = NavigationLanding.entries.singleOrNull { it.name == kind } ?: return null
                 val session = if (r.has("session")) r.opt("session") as? String ?: return null else null
-                if (r.length() != if (session == null) 4 else 5) return null
-                val item = MachineNavigationSelection(machine, project, workspace, page, session)
+                val terminal = if (r.has("terminal")) r.opt("terminal") as? String ?: return null else null
+                val required = 4 + if (session != null) 1 else 0
+                if (r.length() != required + if (terminal != null) 1 else 0) return null
+                val item = MachineNavigationSelection(machine, project, workspace, page, session, terminal)
                 if (!item.valid || next.put(machine, item) != null) return null
             }
             return MachineNavigationMemory(known.owner, next)

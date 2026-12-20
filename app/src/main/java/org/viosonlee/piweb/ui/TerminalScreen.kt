@@ -76,6 +76,8 @@ fun TerminalScreen(
     workspaceId: String,
     workspacePath: String,
     initialTerminalId: String? = null,
+    onTerminalSelected: (String?) -> Unit = {},
+    initialTerminalMissingLabel: String = "原任务终端已不可用，请刷新后重试",
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -136,6 +138,7 @@ fun TerminalScreen(
         status = null
         error = null
         selectedId = id
+        onTerminalSelected(id)
         // A → B → A が一度の再構成にまとまっても接続を作り直す。
         attachKey++
     }
@@ -177,16 +180,20 @@ fun TerminalScreen(
         try {
             val list = api.list()
             if (listEpoch.current(ticket) && isCurrent()) {
+                val idCounts = list.groupingBy { it.id }.eachCount()
+                val verified = list.filter { it.id.isNotBlank() && idCounts[it.id] == 1 }
                 terminals.clear()
-                terminals += list
-                if (initialTerminalId != null && (selectedId == null || list.none { it.id == selectedId })) {
-                    if (list.any { it.id == initialTerminalId }) selectTerminal(initialTerminalId)
+                terminals += verified
+                if (initialTerminalId != null && (selectedId == null || verified.none { it.id == selectedId })) {
+                    if (verified.any { it.id == initialTerminalId }) selectTerminal(initialTerminalId)
                     else {
+                        val hadSelection = selectedId != null
                         selectTerminal(null)
-                        error = "原任务终端已不可用，请刷新后重试"
+                        if (!hadSelection) onTerminalSelected(null)
+                        error = initialTerminalMissingLabel
                     }
-                } else if (list.none { it.id == selectedId }) selectTerminal(
-                    list.firstOrNull { !it.exited }?.id ?: list.firstOrNull()?.id,
+                } else if (verified.none { it.id == selectedId }) selectTerminal(
+                    verified.firstOrNull { !it.exited }?.id ?: verified.firstOrNull()?.id,
                 )
             }
         } catch (e: CancellationException) {
@@ -395,11 +402,11 @@ fun TerminalScreen(
         }
 
         val current = terminals.firstOrNull { it.id == selectedId }
-        if (current != null) {
+        if (current != null || terminals.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     TextButton(enabled = !changing, onClick = { picker = true }, modifier = Modifier.fillMaxWidth()) {
-                        SingleTitle(current.name.ifBlank { current.id }, Modifier.weight(1f))
+                        SingleTitle(current?.let { it.name.ifBlank { it.id } } ?: "选择已有终端", Modifier.weight(1f))
                         Icon(Icons.Rounded.KeyboardArrowDown, "切换终端")
                     }
                     DropdownMenu(expanded = picker, onDismissRequest = { picker = false }) {
@@ -411,7 +418,7 @@ fun TerminalScreen(
                         }
                     }
                 }
-                TextButton(enabled = !changing, onClick = { closing = current }) {
+                if (current != null) TextButton(enabled = !changing, onClick = { closing = current }) {
                     Text("关闭终端", color = MaterialTheme.colorScheme.error, maxLines = 1)
                 }
             }

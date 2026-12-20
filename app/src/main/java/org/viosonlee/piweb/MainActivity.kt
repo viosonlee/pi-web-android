@@ -176,7 +176,10 @@ private sealed interface Screen {
     ) : Screen
     data class Files(val project: Project, val workspace: Workspace) : Screen
     data class Git(val project: Project, val workspace: Workspace) : Screen
-    data class Terminal(val project: Project, val workspace: Workspace) : Screen
+    data class Terminal(
+        val project: Project, val workspace: Workspace,
+        val initialTerminal: String? = null, val lastTerminal: String? = initialTerminal,
+    ) : Screen
     data object Manage : Screen
 }
 
@@ -316,9 +319,11 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                             NavigationLanding.Chat -> Screen.Chat(checkNotNull(result.session), result.project, result.workspace)
                             NavigationLanding.Files -> Screen.Files(result.project, result.workspace)
                             NavigationLanding.Terminal -> {
-                                // Without an exact saved terminal ID, this panel would attach its first terminal.
-                                android.widget.Toast.makeText(context, "已回到工作区，请重新选择终端", android.widget.Toast.LENGTH_SHORT).show()
-                                Screen.Sessions(result.project, result.workspace)
+                                val terminal = result.terminalId
+                                if (terminal == null) {
+                                    android.widget.Toast.makeText(context, "已回到工作区，请重新选择终端", android.widget.Toast.LENGTH_SHORT).show()
+                                    Screen.Sessions(result.project, result.workspace)
+                                } else Screen.Terminal(result.project, result.workspace, initialTerminal = terminal)
                             }
                             NavigationLanding.Git -> Screen.Git(result.project, result.workspace)
                         }
@@ -354,7 +359,8 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         is Screen.Chat -> if (current.catalogSession) MachineNavigationSelection(machineId, current.project.id,
             current.workspace.id, NavigationLanding.Chat, current.session.id) else null
         is Screen.Files -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Files)
-        is Screen.Terminal -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Terminal)
+        is Screen.Terminal -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id,
+            NavigationLanding.Terminal, terminal = current.lastTerminal)
         is Screen.Git -> MachineNavigationSelection(machineId, current.project.id, current.workspace.id, NavigationLanding.Git)
         else -> null
     }
@@ -524,6 +530,13 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
         is Screen.Terminal -> TerminalScreen(
             client = client, projectId = current.project.id,
             workspaceId = current.workspace.id, workspacePath = current.workspace.path,
+            initialTerminalId = current.initialTerminal,
+            initialTerminalMissingLabel = "上次的终端已不可用，请重新选择",
+            onTerminalSelected = { terminal ->
+                val owner = screen as? Screen.Terminal
+                if (owner != null && owner.project.id == current.project.id && owner.workspace.id == current.workspace.id &&
+                    machineId == client.defaultMachineId) screen = owner.copy(lastTerminal = terminal)
+            },
             onBack = { screen = Screen.Sessions(current.project, current.workspace) },
         )
         is Screen.Sessions -> SessionsScreen(
