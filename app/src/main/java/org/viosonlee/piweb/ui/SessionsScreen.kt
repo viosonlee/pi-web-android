@@ -37,23 +37,32 @@ internal fun SessionsScreen(
     onOpenTerminal: () -> Unit,
     onOpenGit: (() -> Unit)? = null,
     onOpenScheduledConversation: ((ResolvedScheduledConversation) -> Unit)? = null,
-) = key(client, project.id, workspace.id, workspace.path) {
-    var panel by remember { mutableStateOf<String?>(null) }
-    var linkedRelay by remember { mutableStateOf<RelaySessionIdentity?>(null) }
-    var section by remember { mutableStateOf(CatalogSection.CURRENT) }
-    when (panel) {
-        "relays" -> WorkspaceRelaysPanel(client, project, workspace, linkedRelay, { linkedRelay = null }) {
-            panel = null
-            linkedRelay = null
+) {
+    if (!workspace.canOpenScopedWorkspace(project)) {
+        Column(Modifier.fillMaxSize().padding(16.dp)) {
+            MobileHeader("工作区", back = onBack)
+            Text("此工作区的身份或路径未核实，无法打开。")
         }
-        "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
-        "scheduled" -> SchedulePanel(client, workspace, onOpenScheduledConversation) { panel = null }
-        "info" -> WorkspaceInfoPanel(project, workspace) { panel = null }
-        else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
-            onOpenFiles, onOpenTerminal, onOpenGit, section, { section = it }, { relay ->
-                linkedRelay = relay
-                panel = "relays"
-            }) { panel = it }
+        return
+    }
+    key(client, project.id, workspace.id, workspace.path, workspace.routeIdentityVerified) {
+        var panel by remember { mutableStateOf<String?>(null) }
+        var linkedRelay by remember { mutableStateOf<RelaySessionIdentity?>(null) }
+        var section by remember { mutableStateOf(CatalogSection.CURRENT) }
+        when (panel) {
+            "relays" -> WorkspaceRelaysPanel(client, project, workspace, linkedRelay, { linkedRelay = null }) {
+                panel = null
+                linkedRelay = null
+            }
+            "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
+            "scheduled" -> SchedulePanel(client, workspace, onOpenScheduledConversation) { panel = null }
+            "info" -> WorkspaceInfoPanel(project, workspace) { panel = null }
+            else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
+                onOpenFiles, onOpenTerminal, onOpenGit, section, { section = it }, { relay ->
+                    linkedRelay = relay
+                    panel = "relays"
+                }) { panel = it }
+        }
     }
 }
 

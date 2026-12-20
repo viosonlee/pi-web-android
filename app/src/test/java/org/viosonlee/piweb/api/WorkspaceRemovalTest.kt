@@ -140,4 +140,37 @@ class WorkspaceRemovalTest {
             assertNull(parseWorkspaceRemovalRun(response("running").put("workspaceId", target), offer()))
         }
     }
+    @Test fun removalHistoryDoesNotQueryUnverifiedOrAmbiguousExecutionWorkspaces() = runBlocking {
+        MockWebServer().use { server ->
+            val client = server.gateway()
+            val projectId = "project one"
+            val invalid = Workspace("invalid", projectId, "42", "Bad", false, routeIdentityVerified = false)
+            val duplicate = Workspace("duplicate", projectId, "/work", "First", true)
+            val reused = duplicate.copy(path = "/different")
+            val foreign = Workspace("foreign", "another", "/foreign", "Other", true)
+            assertTrue(client.removalHistory(projectId, listOf(invalid, duplicate, reused, foreign)).isEmpty())
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test fun supersededHistoryCannotSendTerminalQueryAfterManifestRead() = runBlocking {
+        MockWebServer().use { server ->
+            val active = java.util.concurrent.atomic.AtomicBoolean(true)
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    if (request.path?.endsWith("/pi-web-plugins/manifest.json") == true) {
+                        active.set(false)
+                        return MockResponse().setBody("""{"plugins":[{"id":"pi-web.terminal","backendRevision":"sample"}]}""")
+                    }
+                    return MockResponse().setResponseCode(404)
+                }
+            }
+            val client = server.gateway()
+            val workspaces = listOf(Workspace("main", "project one", "/repo", "Main", true))
+            val result = runCatching { client.removalHistory("project one", workspaces, active::get) }
+            assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertEquals(1, server.requestCount)
+            assertEquals("GET", server.takeRequest().method)
+        }
+    }
 }

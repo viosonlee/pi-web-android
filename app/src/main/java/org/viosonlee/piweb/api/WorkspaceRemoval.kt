@@ -62,6 +62,7 @@ internal data class WorkspaceRemovalRun(
     internal val targetId: String,
     val targetPath: String,
     val exitCode: Int?,
+    internal val executionWorkspacePath: String? = null,
 )
 
 internal sealed interface WorkspaceRemovalResult {
@@ -106,6 +107,15 @@ private fun parseWorkspaceRemovalRun(
     )
 }
 
+internal fun List<Workspace>.verifiedRemovalExecution(projectId: String, workspaceId: String): Workspace? =
+    singleOrNull { it.id == workspaceId }?.takeIf { it.canOpenScopedWorkspace(projectId) }
+
+internal suspend fun PiWebClient.hasCurrentRemovalExecution(run: WorkspaceRemovalRun): Boolean {
+    if (defaultMachineId != run.machineId || run.executionWorkspacePath.isNullOrBlank()) return false
+    return workspaces(run.projectId).verifiedRemovalExecution(run.projectId, run.executionWorkspaceId)
+        ?.path == run.executionWorkspacePath
+}
+
 /** Queries only the command run bound to the server's deletion receipt. Does not start or retry removal. */
 internal suspend fun PiWebClient.readWorkspaceRemovalStatus(expected: WorkspaceRemovalRun): WorkspaceRemovalRun? {
     require(defaultMachineId == expected.machineId)
@@ -120,6 +130,7 @@ internal suspend fun PiWebClient.readWorkspaceRemovalStatus(expected: WorkspaceR
         parseWorkspaceRemovalRun(row, expected.machineId, expected.projectId, expected.targetId, expected.targetPath)
             ?.takeIf { it.id == expected.id && it.terminalId == expected.terminalId &&
                 it.executionWorkspaceId == expected.executionWorkspaceId }
+            ?.copy(executionWorkspacePath = expected.executionWorkspacePath)
     }.singleOrNull()
 }
 
@@ -181,19 +192,30 @@ internal val WorkspaceRemovalRun.pending: Boolean
     get() = status == WorkspaceRemovalStatus.QUEUED || status == WorkspaceRemovalStatus.RUNNING
 
 /** Recover on the execution workspaces. The target may already have disappeared from the list. */
-internal suspend fun PiWebClient.removalHistory(project: String, workspaces: List<Workspace>): List<WorkspaceRemovalRun> {
+internal suspend fun PiWebClient.removalHistory(
+    project: String,
+    workspaces: List<Workspace>,
+    isCurrent: () -> Boolean = { true },
+): List<WorkspaceRemovalRun> {
     val latest = mutableMapOf<String, Pair<String, WorkspaceRemovalRun>>()
     var failures = 0
-    for (workspace in workspaces.filter { it.projectId == project }) {
+    val executions = workspaces.groupBy { it.id }.values
+        .mapNotNull { it.singleOrNull() }.filter { it.canOpenScopedWorkspace(project) }
+    for (workspace in executions) {
+        if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Workspace history was superseded")
         val filter = JSONObject().put("metadata", JSONObject().put("pi.operation", "workspace.delete"))
         val rows = try {
-            TerminalApi(this, project, workspace.id).listRuns(filter)
+            val terminal = TerminalApi(this, project, workspace.id)
+            terminal.revision()
+            if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Workspace history was superseded")
+            terminal.listRuns(filter)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
             failures++
             continue
         }
+        if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Workspace history was superseded")
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             val metadata = row.optJSONObject("metadata") ?: continue
@@ -202,8 +224,8 @@ internal suspend fun PiWebClient.removalHistory(project: String, workspaces: Lis
             val created = row.nonBlankString("createdAt") ?: continue
             val run = parseWorkspaceRemovalRun(row, defaultMachineId, project, target, path) ?: continue
             if (run.executionWorkspaceId != workspace.id || target == workspace.id) continue
-            if (workspaces.any { it.id == target && (it.path != path || it.isMain) }) continue
-            if (created >= latest[target]?.first.orEmpty()) latest[target] = created to run
+            if (workspaces.any { it.id == target && (!it.canOpenScopedWorkspace(project) || it.path != path || it.isMain) }) continue
+            if (created >= latest[target]?.first.orEmpty()) latest[target] = created to run.copy(executionWorkspacePath = workspace.path)
         }
     }
     if (failures > 0 && latest.isEmpty()) throw PiWebException("未能读取全部移除记录，请稍后刷新")

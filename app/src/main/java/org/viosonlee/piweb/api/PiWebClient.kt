@@ -242,11 +242,12 @@ class PiWebClient private constructor(
         val root = JSONObject(getJson("${machineProjectPath(machineId, projectId)}/workspaces"))
         val array = root.optJSONArray("workspaces") ?: JSONArray()
         return (0 until array.length()).mapNotNull { i ->
-            val o = array.getJSONObject(i)
+            val o = array.optJSONObject(i) ?: return@mapNotNull null
+            val id = (o.opt("id") as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null
             if (requireIdentity && (o.opt("projectId") != projectId || o.opt("isMain") !is Boolean ||
                     o.opt("path") !is String || o.opt("id") !is String)) return@mapNotNull null
             Workspace(
-                id = o.getString("id"),
+                id = id,
                 projectId = o.optString("projectId", projectId),
                 path = o.optString("path"),
                 label = o.optString("label"),
@@ -256,6 +257,7 @@ class PiWebClient private constructor(
                 uploadsFolder = uploadFolderPreference(o.optJSONObject("effectiveConfig")),
                 provider = parseWorkspaceProviderIdentity(o),
                 infoIdentityVerified = hasVerifiedWorkspaceInfoIdentity(o, projectId),
+                routeIdentityVerified = hasVerifiedWorkspaceRouteIdentity(o, projectId),
             )
         }
     }

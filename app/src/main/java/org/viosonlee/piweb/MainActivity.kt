@@ -86,6 +86,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.WebSocket
 import org.json.JSONObject
+import org.viosonlee.piweb.api.canOpenScopedWorkspace
 import org.viosonlee.piweb.api.AskRequestInfo
 import org.viosonlee.piweb.api.shell
 import org.viosonlee.piweb.api.shellEvent
@@ -99,6 +100,8 @@ import org.viosonlee.piweb.api.ModelInfo
 import org.viosonlee.piweb.api.PartKind
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.Project
+import org.viosonlee.piweb.api.hasCurrentRemovalExecution
+import org.viosonlee.piweb.api.verifiedRemovalExecution
 import org.viosonlee.piweb.api.removalHistory
 import org.viosonlee.piweb.api.pending
 import org.viosonlee.piweb.api.WorkspaceRemovalRun
@@ -507,7 +510,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             },
             onOpenSettings = { stopNavigationRestore(); screen = Screen.Settings },
             onOpenWorkspace = { project, workspace ->
-                if (machineId == client.defaultMachineId) {
+                if (machineId == client.defaultMachineId && workspace.canOpenScopedWorkspace(project)) {
                     stopNavigationRestore()
                     screen = Screen.Sessions(project, workspace)
                 }
@@ -524,7 +527,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                 }
             },
             onAgent = { project, workspace, id ->
-                if (machineId == client.defaultMachineId) {
+                if (machineId == client.defaultMachineId && workspace.canOpenScopedWorkspace(project)) {
                     stopNavigationRestore()
                     screen = Screen.Chat(SessionInfo(id, workspace.path, null, "", "", 0, "", false), project, workspace, catalogSession = false)
                 }
@@ -881,6 +884,24 @@ private data class ProjectWorkspaces(
     val error: String? = null,
 )
 
+/** Tokens belong to a single visit, even if the same gateway client is reused. */
+private class RemovalRecoveryLifetime {
+    private var disposed = false
+    private val tokens = mutableMapOf<String, Any>()
+
+    fun begin(projectId: String): Any? {
+        if (disposed) return null
+        return Any().also { tokens[projectId] = it }
+    }
+
+    fun isCurrent(projectId: String, token: Any): Boolean = !disposed && tokens[projectId] === token
+    fun invalidateRequests() = tokens.clear()
+    fun dispose() {
+        disposed = true
+        invalidateRequests()
+    }
+}
+
 @Composable
 internal fun ProjectsScreen(
     gateway: PiWebClient,
@@ -914,26 +935,44 @@ internal fun ProjectsScreen(
         runs[run.projectId to run.targetId] = run
         if (run.status == WorkspaceRemovalStatus.SUCCEEDED) reloadKey++
     }
-    suspend fun recover(group: ProjectWorkspaces, manual: Boolean) {
+    val recovery = remember(client) { RemovalRecoveryLifetime() }
+    DisposableEffect(recovery) { onDispose { recovery.dispose() } }
+    fun selectProjectsMachine(machineId: String) {
+        if (client.defaultMachineId != machineId) recovery.invalidateRequests()
+        onSelectMachine(machineId)
+    }
+    suspend fun recover(project: Project, manual: Boolean) {
+        val token = recovery.begin(project.id) ?: return
+        fun isCurrent() = recovery.isCurrent(project.id, token)
         val before = runs.toMap()
         try {
-            val history = client.removalHistory(group.project.id, group.workspaces)
+            val scopes = client.workspaces(project.id)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!isCurrent()) return
+            val history = client.removalHistory(project.id, scopes, ::isCurrent)
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!isCurrent()) return
             history.forEach { run ->
                 val k = run.projectId to run.targetId
                 if (runs[k] == before[k] && (manual || run.status != WorkspaceRemovalStatus.SUCCEEDED) &&
-                    runs[k]?.pending != true) runs[k] = run
+                    (runs[k]?.pending != true || runs[k]?.let {
+                        it.id == run.id && it.executionWorkspaceId == run.executionWorkspaceId &&
+                            it.terminalId == run.terminalId && it.targetPath == run.targetPath &&
+                            it.executionWorkspacePath == null
+                    } == true)) runs[k] = run
             }
             if (manual) removalNotice = if (history.isEmpty()) "没有移除记录" else null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (manual) removalNotice = e.message
+            if (manual && isCurrent()) removalNotice = e.message
         }
     }
     output?.let { run ->
         TerminalScreen(client, run.projectId, run.executionWorkspaceId, "移除输出 · ${run.targetPath}",
-            initialTerminalId = run.terminalId, onBack = { output = null })
+            initialTerminalId = run.terminalId,
+            verifyCurrentScope = { client.hasCurrentRemovalExecution(run) },
+            onBack = { output = null })
         return
     }
     val selectedId by rememberUpdatedState(client.defaultMachineId)
@@ -948,7 +987,7 @@ internal fun ProjectsScreen(
             ensureActive()
             machines = result
             if (selectedId != LOCAL_MACHINE_ID && result.none { it.id == selectedId }) {
-                onSelectMachine(LOCAL_MACHINE_ID)
+                selectProjectsMachine(LOCAL_MACHINE_ID)
             }
         } catch (e: CancellationException) {
             throw e
@@ -1009,12 +1048,12 @@ internal fun ProjectsScreen(
                 val localName = machines.firstOrNull { it.id == LOCAL_MACHINE_ID }?.name?.ifBlank { null }
                 DropdownMenuItem(
                     text = { SingleTitle(localName ?: "本机") },
-                    onClick = { menuOpen = false; onSelectMachine(LOCAL_MACHINE_ID) },
+                    onClick = { menuOpen = false; selectProjectsMachine(LOCAL_MACHINE_ID) },
                 )
                 machines.filter { it.id != LOCAL_MACHINE_ID }.forEach { machine ->
                     DropdownMenuItem(
                         text = { SingleTitle(machine.name.ifBlank { machine.id }) },
-                        onClick = { menuOpen = false; onSelectMachine(machine.id) },
+                        onClick = { menuOpen = false; selectProjectsMachine(machine.id) },
                     )
                 }
             }
@@ -1049,10 +1088,10 @@ internal fun ProjectsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                                 Row {
                                     TextButton(onClick = { selectedSettingsProject = group.project }) { Text("项目设置") }
-                                    TextButton(onClick = { scope.launch { recover(group, true) } }) { Text("移除记录") }
+                                    TextButton(onClick = { scope.launch { recover(group.project, true) } }) { Text("移除记录") }
                                 }
                                 LaunchedEffect(client, group, reloadKey) {
-                                    if (group.workspaces.any { !it.isMain }) recover(group, false)
+                                    if (group.workspaces.any { !it.isMain && it.canOpenScopedWorkspace(group.project) }) recover(group.project, false)
                                 }
                                 runs.values.filter { it.projectId == group.project.id }.forEach { run ->
                                     WorkspaceRemovalStatusCard(client, run,
@@ -1076,27 +1115,33 @@ internal fun ProjectsScreen(
                             }
                             group.workspaces.forEach { workspace ->
                                 HorizontalDivider(Modifier.padding(horizontal = 14.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(
-                                        Modifier.weight(1f)
-                                            .clickable { onOpenWorkspace(group.project, workspace) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    ) {
-                                        val name = workspace.label.ifBlank {
-                                            if (workspace.isMain) "主工作区" else workspace.path.substringAfterLast('/')
+                                if (!workspace.canOpenScopedWorkspace(group.project)) {
+                                    Text("此工作区的身份或路径未核实，无法打开。",
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(
+                                            Modifier.weight(1f)
+                                                .clickable { onOpenWorkspace(group.project, workspace) }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            val name = workspace.label.ifBlank {
+                                                if (workspace.isMain) "主工作区" else workspace.path.substringAfterLast('/')
+                                            }
+                                            SingleTitle(if (workspace.isMain && name != "主工作区") "$name · 主工作区" else name)
+                                            SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
                                         }
-                                        SingleTitle(if (workspace.isMain && name != "主工作区") "$name · 主工作区" else name)
-                                        SingleTitle(workspace.path, style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant, scroll = false)
-                                    }
-                                    TextButton(
-                                        onClick = { trust = workspace },
-                                        modifier = Modifier.semantics {
-                                            contentDescription = "管理工作区信任：${workspace.path}"
-                                        },
-                                    ) { Text("信任") }
-                                    workspace.removal?.takeUnless { runs[group.project.id to workspace.id]?.pending == true }?.let { offer ->
-                                        TextButton(onClick = { removalOffer = offer }) { Text("移除") }
+                                        TextButton(
+                                            onClick = { trust = workspace },
+                                            modifier = Modifier.semantics {
+                                                contentDescription = "管理工作区信任：${workspace.path}"
+                                            },
+                                        ) { Text("信任") }
+                                        workspace.removal?.takeUnless { runs[group.project.id to workspace.id]?.pending == true }?.let { offer ->
+                                            TextButton(onClick = { removalOffer = offer }) { Text("移除") }
+                                        }
                                     }
                                 }
                             }
@@ -1131,7 +1176,9 @@ internal fun ProjectsScreen(
             onRun = { run ->
                 removalOffer = null
                 removalNotice = null
-                record(run)
+                val execution = groups.singleOrNull { it.project.id == run.projectId }?.workspaces
+                    ?.verifiedRemovalExecution(run.projectId, run.executionWorkspaceId)
+                record(run.copy(executionWorkspacePath = execution?.path))
             },
             onNeedsRefresh = { message ->
                 removalOffer = null

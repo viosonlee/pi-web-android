@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.viosonlee.piweb.api.hasCurrentRemovalExecution
 import org.viosonlee.piweb.api.PiWebClient
 import org.viosonlee.piweb.api.WorkspaceRemovalOffer
 import org.viosonlee.piweb.api.WorkspaceRemovalResult
@@ -104,17 +105,16 @@ internal fun WorkspaceRemovalStatusCard(
             checking = true
             feedback = null
             try {
+                if (!client.hasCurrentRemovalExecution(run)) {
+                    feedback = "执行任务的工作区已不可用"
+                    return
+                }
                 val updated = client.readWorkspaceRemovalStatus(run)
                 if (updated == null) feedback = "未找到匹配的移除记录，请刷新"
                 else {
                     if (!finished && (run.status != WorkspaceRemovalStatus.RUNNING ||
                             updated.status != WorkspaceRemovalStatus.QUEUED)) onUpdate(updated)
-                    if (open) {
-                        val found = client.workspaces(run.projectId).singleOrNull {
-                            it.projectId == run.projectId && it.id == run.executionWorkspaceId
-                        }
-                        if (found != null) onOutput() else feedback = "执行任务的工作区已不可用"
-                    }
+                    if (open) onOutput()
                 }
             } catch (e: CancellationException) {
                 throw e

@@ -72,7 +72,23 @@ class WorkspaceProviderIdentityTest {
                 .forMachine("far")
             val visible = client.workspaces("p").single()
             assertFalse(visible.infoIdentityVerified)
+            assertFalse(visible.routeIdentityVerified)
+            assertFalse(visible.canOpenScopedWorkspace(Project("p", "Fixture", "/repo")))
             assertTrue(client.workspaces("p", requireIdentity = true).isEmpty())
+        }
+    }
+
+    @Test fun legacyWorkspaceListingSkipsMissingAndNumericIdsWithoutDroppingGoodRows() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(
+                """{"workspaces":[null,{"projectId":"p","path":"/bad","isMain":false},
+                  {"id":42,"projectId":"p","path":"/numeric","isMain":false},
+                  {"id":"good","projectId":"p","path":"/work","label":"Directory","isMain":true}]}""",
+            ))
+            val client = PiWebClient(ServerProfile("fixture", server.url("/").toString(), "pi_auth=fixture"))
+            val rows = client.workspaces("p")
+            assertEquals(listOf("good"), rows.map { it.id })
+            assertTrue(rows.single().canOpenScopedWorkspace("p"))
         }
     }
 

@@ -25,8 +25,16 @@ internal fun parseWorkspaceProviderIdentity(workspace: JSONObject): WorkspacePro
 
 
 /** Check the raw identity before the legacy list parser coerces types or fills defaults. */
-internal fun hasVerifiedWorkspaceInfoIdentity(row: JSONObject, projectId: String): Boolean =
+internal fun hasVerifiedWorkspaceRouteIdentity(row: JSONObject, projectId: String): Boolean =
     projectId.isNotBlank() && row.opt("projectId") == projectId &&
         (row.opt("id") as? String)?.isNotBlank() == true &&
-        (row.opt("path") as? String)?.isNotBlank() == true &&
-        row.opt("label") is String && row.opt("isMain") is Boolean
+        (row.opt("path") as? String)?.isNotBlank() == true
+
+internal fun hasVerifiedWorkspaceInfoIdentity(row: JSONObject, projectId: String): Boolean =
+    hasVerifiedWorkspaceRouteIdentity(row, projectId) && row.opt("label") is String && row.opt("isMain") is Boolean
+
+internal fun Workspace.canOpenScopedWorkspace(project: Project): Boolean = canOpenScopedWorkspace(project.id)
+
+internal fun Workspace.canOpenScopedWorkspace(expectedProjectId: String): Boolean =
+    routeIdentityVerified && expectedProjectId.isNotBlank() && projectId == expectedProjectId &&
+        id.isNotBlank() && path.isNotBlank()

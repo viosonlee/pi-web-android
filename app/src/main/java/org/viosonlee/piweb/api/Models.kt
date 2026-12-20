@@ -20,6 +20,7 @@ data class Workspace(
     val uploadsFolder: String? = null,
     val provider: WorkspaceProviderIdentity = WorkspaceProviderIdentity.Folder,
     val infoIdentityVerified: Boolean = true,
+    val routeIdentityVerified: Boolean = true,
 )
 
 data class SessionInfo(

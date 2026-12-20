@@ -78,6 +78,7 @@ fun TerminalScreen(
     initialTerminalId: String? = null,
     onTerminalSelected: (String?) -> Unit = {},
     initialTerminalMissingLabel: String = "原任务终端已不可用，请刷新后重试",
+    verifyCurrentScope: (suspend () -> Boolean)? = null,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -175,9 +176,20 @@ fun TerminalScreen(
 
     BackHandler { back() }
 
+    suspend fun scopeAvailable(): Boolean = verifyCurrentScope?.invoke() ?: true
+
     suspend fun refreshList(isCurrent: () -> Boolean = { true }) {
         val ticket = listEpoch.advance()
         try {
+            if (!scopeAvailable()) {
+                if (listEpoch.current(ticket) && isCurrent()) {
+                    selectTerminal(null)
+                    terminals.clear()
+                    error = "执行任务的工作区已不可用"
+                }
+                return
+            }
+            if (!listEpoch.current(ticket) || !isCurrent()) return
             val list = api.list()
             if (listEpoch.current(ticket) && isCurrent()) {
                 val idCounts = list.groupingBy { it.id }.eachCount()
@@ -249,6 +261,11 @@ fun TerminalScreen(
 
             suspend fun checkAfterCleanClose() {
                 try {
+                    if (!scopeAvailable()) {
+                        if (isCurrent()) finish("执行任务的工作区已不可用")
+                        return
+                    }
+                    if (!isCurrent()) return
                     val list = api.list()
                     if (!isCurrent()) return
                     val current = list.firstOrNull { it.id == terminalId }
@@ -270,6 +287,11 @@ fun TerminalScreen(
 
             val job = scope.launch {
                 try {
+                    if (!scopeAvailable()) {
+                        if (isCurrent()) finish("执行任务的工作区已不可用")
+                        return@launch
+                    }
+                    if (!isCurrent()) return@launch
                     val initialGeometry = geometry
                     val attached = api.attach(
                         terminalId = terminalId,
@@ -377,6 +399,10 @@ fun TerminalScreen(
         scope.launch {
             try {
                 val size = geometry
+                if (!scopeAvailable()) {
+                    error = "执行任务的工作区已不可用"
+                    return@launch
+                }
                 val created = api.create(size.cols, size.rows)
                 listEpoch.advance()
                 terminals.removeAll { it.id == created.id }
@@ -442,6 +468,10 @@ fun TerminalScreen(
                         listEpoch.advance()
                         scope.launch {
                             try {
+                                if (!scopeAvailable()) {
+                                    error = "执行任务的工作区已不可用"
+                                    return@launch
+                                }
                                 api.close(target.id)
                                 listEpoch.advance()
                                 terminals.removeAll { it.id == target.id }
