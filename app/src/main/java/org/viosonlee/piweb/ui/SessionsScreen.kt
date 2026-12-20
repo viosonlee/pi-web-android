@@ -48,6 +48,7 @@ internal fun SessionsScreen(
         }
         "tasks" -> WorkspaceTasksPanel(client, workspace) { panel = null }
         "scheduled" -> SchedulePanel(client, workspace, onOpenScheduledConversation) { panel = null }
+        "info" -> WorkspaceInfoPanel(project, workspace) { panel = null }
         else -> ScopedSessionsScreen(client, project, workspace, onBack, onOpenSession, onUpdates,
             onOpenFiles, onOpenTerminal, onOpenGit, section, { section = it }, { relay ->
                 linkedRelay = relay
@@ -232,6 +233,7 @@ private fun ScopedSessionsScreen(
                 MobileHeader(project.name, workspace.path, { leave() }) {
                     ReloadButton(!busy) { submit { refresh() } }
                     MoreActions("工作区选项", enabled = !busy) { close ->
+                        DropdownMenuItem(text = { Text("工作区信息") }, onClick = { close(); panel("info") })
                         DropdownMenuItem(text = { Text("工作区任务") }, onClick = { close(); panel("tasks") })
                         DropdownMenuItem(text = { Text("定时任务") }, onClick = { close(); panel("scheduled") })
                         DropdownMenuItem(text = { Text("交接文档（Relays）") }, onClick = { close(); panel("relays") })

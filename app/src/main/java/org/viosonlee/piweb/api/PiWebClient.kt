@@ -254,6 +254,8 @@ class PiWebClient private constructor(
                 removal = parseWorkspaceRemovalOffer(o, machineId, projectId),
                 attachmentsFolder = o.optJSONObject("effectiveConfig")?.optJSONObject("attachments")?.opt("defaultFolder") as? String,
                 uploadsFolder = uploadFolderPreference(o.optJSONObject("effectiveConfig")),
+                provider = parseWorkspaceProviderIdentity(o),
+                infoIdentityVerified = hasVerifiedWorkspaceInfoIdentity(o, projectId),
             )
         }
     }

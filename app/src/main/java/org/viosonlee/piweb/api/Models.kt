@@ -18,6 +18,8 @@ data class Workspace(
     val removal: WorkspaceRemovalOffer? = null,
     val attachmentsFolder: String? = null,
     val uploadsFolder: String? = null,
+    val provider: WorkspaceProviderIdentity = WorkspaceProviderIdentity.Folder,
+    val infoIdentityVerified: Boolean = true,
 )
 
 data class SessionInfo(
