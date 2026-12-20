@@ -58,12 +58,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -825,6 +830,8 @@ internal fun ProjectsScreen(
     }
 }
 
+private enum class TranscriptJump { Top, End }
+
 @Composable
 internal fun ChatScreen(
     client: PiWebClient,
@@ -863,6 +870,60 @@ internal fun ChatScreen(
     var earlierJob by remember(client, session.id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val historyRequests = remember(client, session.id) { UiRequestEpoch() }
     var tailScroll by remember(client, session.id) { mutableStateOf(0) }
+    var jumpSerial by remember(client, session.cwd, session.id, session.archived, branchEpoch) { mutableStateOf(0) }
+    var handledTailScroll by remember(client, session.cwd, session.id, session.archived, branchEpoch) {
+        mutableStateOf(tailScroll)
+    }
+    var requestedEdge by remember(client, session.cwd, session.id, session.archived, branchEpoch) {
+        mutableStateOf<TranscriptJump?>(null)
+    }
+    // Null retains the original geometric follow policy. Explicit jumps or actual
+    // upward user input can pause it even while the viewport happens to fit everything.
+    var followOverride by remember(client, session.cwd, session.id, session.archived, branchEpoch) {
+        mutableStateOf<Boolean?>(null)
+    }
+    var viewportJob by remember(client, session.cwd, session.id, session.archived, branchEpoch) { mutableStateOf<Job?>(null) }
+
+    fun cancelViewportJob() {
+        val outdated = viewportJob
+        viewportJob = null
+        outdated?.cancel()
+    }
+
+    fun restartPendingJumpAfterRowsChange(): Boolean {
+        if (requestedEdge == null) return false
+        // requestScrollToItem() would cancel a still-pending explicit jump.
+        // Retire the old viewport job and reapply the same intent to fresh rows.
+        cancelViewportJob()
+        tailScroll++
+        return true
+    }
+
+    fun jumpTo(edge: TranscriptJump) {
+        if (messages.isEmpty()) return
+        cancelViewportJob()
+        followOverride = edge == TranscriptJump.End
+        requestedEdge = edge
+        jumpSerial++
+    }
+
+    val userScroll = remember(client, session.cwd, session.id, session.archived, branchEpoch) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    followOverride = false
+                    requestedEdge = null
+                    cancelViewportJob()
+                } else if (source == NestedScrollSource.UserInput && available.y < 0f && followOverride == false) {
+                    // Only actual input releases the pause, not layout growth or prepend.
+                    // The existing geometry check resumes following when the user reaches the end.
+                    followOverride = null
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     fun historyHeaderCount() = if ((history?.start ?: 0) > 0) 1 else 0
 
     fun viewport(): TranscriptViewport? {
@@ -889,6 +950,7 @@ internal fun ChatScreen(
     fun reloadArchived() {
         // Invalidate at the click, before Compose starts the new effect.
         pauseArchivedPagination()
+        cancelViewportJob()
         branchEpoch++
     }
 
@@ -903,12 +965,15 @@ internal fun ChatScreen(
                 val page = client.earlierTranscript(session, before.start)
                 if (!historyRequests.current(request)) return@launch
                 val merged = before.prependEarlier(page) ?: throw IllegalStateException("历史范围已变化，请重试")
-                val view = viewport()
+                val view = if (requestedEdge == null && followOverride != true) viewport() else null
                 val added = page.messages
                 history = merged
                 messages.addAll(0, added)
-                // 表示されていた行とピクセルオフセットを保ち、先頭の追加で飛ばさない。
-                view?.let { listState.requestScrollToItem(it.afterPrepend(added.size, historyHeaderCount()), it.scrollOffset) }
+                if (!restartPendingJumpAfterRowsChange()) {
+                    // Preserve the existing first visible row and pixel offset during ordinary prepend.
+                    view?.let { listState.requestScrollToItem(it.afterPrepend(added.size, historyHeaderCount()), it.scrollOffset) }
+                    if (followOverride == true) tailScroll++
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -923,6 +988,7 @@ internal fun ChatScreen(
     }
 
     fun refreshBranch() {
+        cancelViewportJob()
         invalidateEarlierReads()
         history = null
         historyReady = false
@@ -1007,7 +1073,7 @@ internal fun ChatScreen(
                 val page = client.earlierTranscript(session)
                 ensureActive()
                 if (requestedBranch != branchEpoch) return@LaunchedEffect
-                val followTail = messages.isEmpty() || !listState.canScrollForward
+                val followTail = followOverride ?: (messages.isEmpty() || !listState.canScrollForward)
                 val anchor = if (followTail) null else viewport()
                 val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
                 val merged = history.mergeFreshTail(page)
@@ -1017,11 +1083,13 @@ internal fun ChatScreen(
                 historyReady = true
                 historyError = null
                 error = null
-                val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
-                if (index >= 0 && anchor != null) {
-                    listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
-                } else {
-                    tailScroll++
+                if (!restartPendingJumpAfterRowsChange()) {
+                    val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
+                    if (index >= 0 && anchor != null) {
+                        listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
+                    } else {
+                        tailScroll++
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1055,7 +1123,7 @@ internal fun ChatScreen(
     }
 
     fun applyEvent(event: JSONObject) {
-        val wasAtEnd = !listState.canScrollForward && !listState.isScrollInProgress
+        val wasAtEnd = followOverride ?: (!listState.canScrollForward && !listState.isScrollInProgress)
         val oldCount = messages.size
         val oldTail = messages.lastOrNull()
         when (event.optString("type")) {
@@ -1214,7 +1282,7 @@ internal fun ChatScreen(
                             try {
                                 val snapshot = client.transcriptSnapshot(session)
                                 if (!isCurrent()) return@launch
-                                val followTail = messages.isEmpty() || !listState.canScrollForward
+                                val followTail = followOverride ?: (messages.isEmpty() || !listState.canScrollForward)
                                 val anchor = if (followTail) null else viewport()
                                 val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
                                 val merged = history.mergeFreshTail(snapshot.page)
@@ -1229,14 +1297,16 @@ internal fun ChatScreen(
                                 if (status.isStreaming) watch?.start() else watch?.ended()
                                 error = null
                                 replay.join(snapshot.seq)
-                                if (followTail) {
-                                    tailScroll++
-                                } else {
-                                    val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
-                                    if (index >= 0 && anchor != null) {
-                                        listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
-                                    } else {
+                                if (!restartPendingJumpAfterRowsChange()) {
+                                    if (followTail) {
                                         tailScroll++
+                                    } else {
+                                        val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
+                                        if (index >= 0 && anchor != null) {
+                                            listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
+                                        } else {
+                                            tailScroll++
+                                        }
                                     }
                                 }
                                 attempt = 0
@@ -1272,19 +1342,45 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(tailScroll) {
-        if (messages.isEmpty() || historyBusy) return@LaunchedEffect
-        val last = messages.lastIndex + historyHeaderCount()
-        listState.scrollToItem(last)
-        // 末尾のメッセージが画面より長い場合も、行の先頭で止めない。
-        val item = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
-        if (item != null && listState.canScrollForward) listState.scrollBy(item.size.toFloat())
+    LaunchedEffect(client, session.cwd, session.id, session.archived, branchEpoch, jumpSerial, tailScroll) {
+        val edge = requestedEdge
+        val newTail = handledTailScroll != tailScroll
+        handledTailScroll = tailScroll
+        // Changing scope restarts this effect to cancel old work, but a scope
+        // change by itself is not an instruction to scroll its existing rows.
+        if (messages.isEmpty() || (edge == null && (!newTail || historyBusy || followOverride == false))) {
+            return@LaunchedEffect
+        }
+        val job = coroutineContext[Job]
+        viewportJob = job
+        try {
+            if (edge == TranscriptJump.Top) {
+                // This is the top of the currently loaded list, not a history request.
+                listState.scrollToItem(0)
+            } else {
+                val last = messages.lastIndex + historyHeaderCount()
+                listState.scrollToItem(last)
+                // A single tail row can be taller than the viewport.
+                val item = listState.layoutInfo.visibleItemsInfo.lastOrNull { it.index == last }
+                if (item != null && listState.canScrollForward) listState.scrollBy(item.size.toFloat())
+            }
+            ensureActive()
+            requestedEdge = null
+        } finally {
+            if (viewportJob === job) viewportJob = null
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         MobileHeader(title, listOfNotNull(
             if (status.isBashRunning) "Shell 运行中" else if (status.isStreaming) "运行中" else null, status.modelLabel, status.thinkingLevel,
         ).joinToString(" · "), onBack) {
+            IconButton(enabled = messages.isNotEmpty(), onClick = { jumpTo(TranscriptJump.Top) }) {
+                Icon(Icons.Rounded.KeyboardArrowUp, "跳到已加载历史顶部")
+            }
+            IconButton(enabled = messages.isNotEmpty(), onClick = { jumpTo(TranscriptJump.End) }) {
+                Icon(Icons.Rounded.KeyboardArrowDown, "跳到最新消息")
+            }
             if (!session.archived && (status.isStreaming || status.isBashRunning || status.isCompacting || status.pendingMessageCount > 0)) {
                 TextButton(onClick = {
                     scope.launch {
@@ -1309,7 +1405,7 @@ internal fun ChatScreen(
                             .verticalScroll(androidx.compose.foundation.rememberScrollState()))
                 }
                 LazyColumn(
-                    state = listState, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    state = listState, modifier = Modifier.weight(1f).fillMaxWidth().nestedScroll(userScroll),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
