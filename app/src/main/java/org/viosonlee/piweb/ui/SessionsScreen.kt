@@ -1,5 +1,10 @@
 package org.viosonlee.piweb.ui
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -12,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -78,6 +84,7 @@ private fun ScopedSessionsScreen(
     panel: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var busy by remember { mutableStateOf(true) }
     var rows by remember { mutableStateOf(emptyList<CatalogSession>()) }
     var relaysEnabled by remember { mutableStateOf(false) }
@@ -391,6 +398,25 @@ private fun ScopedSessionsScreen(
                                             submit { executeBatch(CatalogBulkAction.ARCHIVE, listOf(row)) }
                                         })
                                     }
+                                    val link = if (menu == row.key && !busy) client.sessionBrowserLink(row) else null
+                                    if (link != null) DropdownMenuItem(text = { Text("复制会话链接") }, onClick = {
+                                        if (menu == row.key && !busy &&
+                                            rows.any { it.key == row.key && client.sessionBrowserLink(it) == link }
+                                        ) {
+                                            menu = null
+                                            val copied = runCatching {
+                                                val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                                                val clip = ClipData.newPlainText("PI WEB 会话链接", link)
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    clip.description.extras = PersistableBundle().apply {
+                                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                                    }
+                                                }
+                                                clipboard.setPrimaryClip(clip)
+                                            }.isSuccess
+                                            say(if (copied) "已复制会话链接" else "无法访问剪贴板")
+                                        }
+                                    })
                                 }
                             }
                         }

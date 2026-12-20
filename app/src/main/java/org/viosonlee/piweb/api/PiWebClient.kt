@@ -44,6 +44,10 @@ class PiWebClient private constructor(
 
     private val base: String = profile.baseUrl.trimEnd('/')
 
+    internal fun sessionBrowserLink(session: CatalogSession): String? =
+        if (session.info.archived || session.persisted) sessionBrowserLink(profile.baseUrl, defaultMachineId, session.info.id)
+        else null
+
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun requestBuilder(path: String): Request.Builder {
