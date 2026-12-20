@@ -196,8 +196,9 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
     // 起動時に現在分と保存済み全サーバーの Cookie を読み、旧平文は暗号化して回書きする。
     val loaded = remember { loadAndMigrateProfiles(prefs) }
     val profileScope = rememberCoroutineScope()
-    var profile by remember { mutableStateOf(loaded.current?.profile ?: ServerProfile("", "", "")) }
-    var currentCredentialOk by remember { mutableStateOf(loaded.current?.credential?.canConnect == true) }
+    var selectedProfile by remember { mutableStateOf(loaded.current) }
+    val profile = selectedProfile?.profile ?: ServerProfile("", "", "")
+    val currentCredentialOk = selectedProfile?.credential?.canConnect == true
     var savedProfiles by remember { mutableStateOf(loaded.savedProfiles) }
     var authError by remember { mutableStateOf(loaded.error) }
     var profileBusy by remember { mutableStateOf(false) }
@@ -215,8 +216,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
                     check(persistServerProfiles(prefs, next, selected)) { "保存服务器设置失败，请重试" }
                 }
                 savedProfiles = next
-                profile = selected?.profile ?: ServerProfile("", "", "")
-                currentCredentialOk = selected?.credential?.canConnect == true
+                selectedProfile = selected
                 if (connect) screen = Screen.Projects
             } catch (e: CancellationException) {
                 throw e
@@ -324,8 +324,7 @@ private fun PiWebApp(context: Context, destination: CompletionTarget?, consumed:
             onSwitch = { chosen -> changeProfiles(savedProfiles, chosen, connect = true) },
             onDelete = { target ->
                 val next = savedProfiles.filter { it.baseUrl != target.baseUrl }
-                val selected = next.firstOrNull { it.baseUrl == profile.baseUrl }
-                changeProfiles(next, selected, connect = false)
+                changeProfiles(next, retainSelectedServerRow(next, selectedProfile), connect = false)
             },
             onSave = { saved ->
                 val entry = SavedServerProfile(saved.name, saved.baseUrl, ServerCredential.entered(saved.cookie))
@@ -486,13 +485,13 @@ private fun persistServerProfiles(
     selected: SavedServerProfile?,
 ): Boolean {
     val secure = org.viosonlee.piweb.api.SecureStore
-    val stored = profiles.associate { it.baseUrl to it.credential.storedValue(secure::encrypt) }
+    val stored = prepareServerRows(profiles, selected) { it.credential.storedValue(secure::encrypt) }
     val array = org.json.JSONArray()
-    for (entry in profiles) {
+    for ((index, entry) in profiles.withIndex()) {
         array.put(org.json.JSONObject()
             .put("name", entry.name)
             .put("baseUrl", entry.baseUrl)
-            .put("cookie", stored.getValue(entry.baseUrl)))
+            .put("cookie", stored.credentials[index]))
     }
     val editor = prefs.edit().putString("profiles", array.toString())
     if (selected == null) {
@@ -500,7 +499,7 @@ private fun persistServerProfiles(
     } else {
         editor.putString("name", selected.name)
             .putString("baseUrl", selected.baseUrl)
-            .putString("cookie", stored.getValue(selected.baseUrl))
+            .putString("cookie", checkNotNull(stored.selectedCredential))
     }
     return editor.commit()
 }
