@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit
 class TranscriptJumpUiTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
-    @Test fun liveJumpDoesNotLoadAllHistoryAndLatestFollowsTheSameGrowingMessage() {
+    @Test fun liveTopAutomaticallyLoadsOnlyOnePageAndLatestFollowsTheSameGrowingMessage() {
         MockWebServer().use { server ->
             val requests = CopyOnWriteArrayList<RecordedRequest>()
             val sockets = LinkedBlockingQueue<WebSocket>()
@@ -71,12 +71,11 @@ class TranscriptJumpUiTest {
             try {
                 open(server, archived = false)
                 trace.await({ ui.onRoot(useUnmergedTree = true).printToString(maxDepth = 4) }) { waitVisible("历史-29") }
+                assertTrue(requests.none { it.requestUrl?.pathSegments?.last() == "messages" })
                 jumpTop()
                 waitVisible("历史-10")
-                assertTrue(requests.none { it.requestUrl?.pathSegments?.last() == "messages" })
-
-                ui.onNodeWithText("加载较早的消息").performClick()
                 ui.waitUntil(5000) { requests.any { it.requestUrl?.queryParameter("before") == "10" } }
+                ui.onNodeWithText("正在加载较早的消息…").assertIsNotEnabled()
                 jumpLatest()
                 waitVisible("历史-29")
                 releaseEarlier.countDown()
@@ -115,21 +114,25 @@ class TranscriptJumpUiTest {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     requests += request
-                    return if (request.requestUrl!!.pathSegments.last() == "messages" &&
-                        request.requestUrl!!.queryParameter("before") == null
-                    ) MockResponse().setBody(page(10, 30).toString()) else MockResponse().setResponseCode(404)
+                    val url = request.requestUrl!!
+                    return if (url.pathSegments.last() == "messages") when (url.queryParameter("before")) {
+                        null -> MockResponse().setBody(page(10, 30).toString())
+                        "10" -> MockResponse().setBody(page(0, 10).toString())
+                        else -> MockResponse().setResponseCode(404)
+                    } else MockResponse().setResponseCode(404)
                 }
             }
             try {
                 open(server, archived = true)
                 waitVisible("历史-29")
                 jumpTop()
+                ui.waitUntil(5000) { requests.any { it.requestUrl?.queryParameter("before") == "10" } }
                 waitVisible("历史-10")
                 jumpLatest()
                 waitVisible("历史-29")
                 ui.onNodeWithText("已归档 · 只读").assertExists()
                 ui.onNode(hasSetTextAction()).assertDoesNotExist()
-                assertEquals(listOf("messages"), requests.map { it.requestUrl?.pathSegments?.last() })
+                assertEquals(listOf("messages", "messages"), requests.map { it.requestUrl?.pathSegments?.last() })
             } finally {
                 ui.runOnUiThread { ui.activity.setContent {} }
             }
@@ -187,6 +190,83 @@ class TranscriptJumpUiTest {
                 assertEquals(listOf("messages", "messages"), requests.map { it.requestUrl?.pathSegments?.last() })
             } finally {
                 releaseRefresh.countDown()
+                ui.runOnUiThread { ui.activity.setContent {} }
+            }
+        }
+    }
+
+    @Test fun failedAutomaticReadIsNotRetriedUntilManualRetryOrAnotherVisit() {
+        MockWebServer().use { server ->
+            val olderReads = java.util.concurrent.atomic.AtomicInteger()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    if (url.pathSegments.last() != "messages") return MockResponse().setResponseCode(404)
+                    return when (url.queryParameter("before")) {
+                        null -> MockResponse().setBody(page(10, 30).toString())
+                        "10" -> if (olderReads.incrementAndGet() == 1) {
+                            MockResponse().setResponseCode(500).setBody("""{"error":"首个自动请求失败"}""")
+                        } else MockResponse().setBody(page(0, 10).toString())
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            try {
+                open(server, archived = true)
+                waitVisible("历史-29")
+                assertEquals(0, olderReads.get())
+                jumpTop()
+                ui.waitUntil(5000) {
+                    ui.onAllNodesWithText("首个自动请求失败", substring = true).fetchSemanticsNodes().isNotEmpty()
+                }
+                jumpTop()
+                ui.waitForIdle()
+                assertEquals(1, olderReads.get())
+                ui.onNodeWithText("加载较早的消息").assertIsEnabled().performClick()
+                ui.waitUntil(5000) {
+                    olderReads.get() == 2 && ui.onAllNodesWithText("加载较早的消息", substring = true)
+                        .fetchSemanticsNodes().isEmpty()
+                }
+                assertEquals(2, olderReads.get())
+            } finally {
+                ui.runOnUiThread { ui.activity.setContent {} }
+            }
+        }
+    }
+
+    @Test fun actualUpwardReadingGestureCanClaimButProgrammaticViewportMovesCannot() {
+        MockWebServer().use { server ->
+            val olderReads = java.util.concurrent.atomic.AtomicInteger()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    if (url.pathSegments.last() != "messages") return MockResponse().setResponseCode(404)
+                    return when (url.queryParameter("before")) {
+                        null -> MockResponse().setBody(page(10, 30).toString())
+                        "10" -> {
+                            olderReads.incrementAndGet()
+                            MockResponse().setBody(page(0, 10).toString())
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            try {
+                open(server, archived = true)
+                waitVisible("历史-29")
+                val list = ui.onNode(hasScrollToIndexAction())
+                // Measure the older-history header, then position row 2 outside the
+                // 64dp boundary. These geometry-only moves never authorize a read.
+                list.performScrollToIndex(0)
+                ui.onNodeWithText("加载较早的消息").assertIsDisplayed()
+                list.performScrollToIndex(2)
+                ui.onNodeWithText("历史-11").assertIsDisplayed()
+                assertEquals(0, olderReads.get())
+                list.performTouchInput { swipeDown(durationMillis = 420) }
+                ui.waitUntil(5000) { olderReads.get() == 1 }
+                ui.waitForIdle()
+                assertEquals(1, olderReads.get())
+            } finally {
                 ui.runOnUiThread { ui.activity.setContent {} }
             }
         }

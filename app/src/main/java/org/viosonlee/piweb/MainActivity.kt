@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -59,9 +60,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -884,6 +887,17 @@ internal fun ChatScreen(
     }
     var viewportJob by remember(client, session.cwd, session.id, session.archived, branchEpoch) { mutableStateOf<Job?>(null) }
 
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { 64.dp.roundToPx() }
+    val horizontalPaddingPx = with(density) { 16.dp.roundToPx() } * 2
+    val topHistory = remember(client, session.cwd, session.id, session.archived, workspace?.projectId, workspace?.id,
+        branchEpoch, density, thresholdPx, horizontalPaddingPx) {
+        TranscriptTopHistoryViewport(thresholdPx, horizontalPaddingPx)
+    }
+    val composedHistory = history
+    SideEffect { topHistory.onHistoryComposed(composedHistory) }
+    DisposableEffect(topHistory) { onDispose { topHistory.reset() } }
+
     fun cancelViewportJob() {
         val outdated = viewportJob
         viewportJob = null
@@ -899,31 +913,6 @@ internal fun ChatScreen(
         return true
     }
 
-    fun jumpTo(edge: TranscriptJump) {
-        if (messages.isEmpty()) return
-        cancelViewportJob()
-        followOverride = edge == TranscriptJump.End
-        requestedEdge = edge
-        jumpSerial++
-    }
-
-    val userScroll = remember(client, session.cwd, session.id, session.archived, branchEpoch) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    followOverride = false
-                    requestedEdge = null
-                    cancelViewportJob()
-                } else if (source == NestedScrollSource.UserInput && available.y < 0f && followOverride == false) {
-                    // Only actual input releases the pause, not layout growth or prepend.
-                    // The existing geometry check resumes following when the user reaches the end.
-                    followOverride = null
-                }
-                return Offset.Zero
-            }
-        }
-    }
-
     fun historyHeaderCount() = if ((history?.start ?: 0) > 0) 1 else 0
 
     fun viewport(): TranscriptViewport? {
@@ -932,6 +921,18 @@ internal fun ChatScreen(
             it.index in header until header + messages.size
         } ?: return null
         return TranscriptViewport(row.index - header, -row.offset)
+    }
+
+    fun topHistorySample(): TranscriptTopHistoryViewport.Sample? {
+        val page = history?.takeIf { historyReady } ?: return null
+        return topHistory.sample(page, listState.layoutInfo, messages.size + historyHeaderCount(),
+            listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+            TranscriptHistoryHeaderShape(historyBusy, historyError))
+    }
+
+    fun placeTranscriptAnchor(index: Int, scrollOffset: Int) {
+        topHistory.expectAnchorPlacement(listState.layoutInfo, messages.size + historyHeaderCount(), index)
+        listState.requestScrollToItem(index, scrollOffset)
     }
 
     fun invalidateEarlierReads(clearError: Boolean = true) {
@@ -950,13 +951,15 @@ internal fun ChatScreen(
     fun reloadArchived() {
         // Invalidate at the click, before Compose starts the new effect.
         pauseArchivedPagination()
+        topHistory.reset()
         cancelViewportJob()
         branchEpoch++
     }
 
-    fun loadEarlier() {
+    fun loadEarlier(expectedCursor: Int? = null) {
         val before = history ?: return
-        if (before.start <= 0 || historyBusy || !historyReady) return
+        if (before.start <= 0 || historyBusy || !historyReady ||
+            (expectedCursor != null && expectedCursor != before.start)) return
         val request = historyRequests.advance()
         historyBusy = true
         historyError = null
@@ -971,7 +974,7 @@ internal fun ChatScreen(
                 messages.addAll(0, added)
                 if (!restartPendingJumpAfterRowsChange()) {
                     // Preserve the existing first visible row and pixel offset during ordinary prepend.
-                    view?.let { listState.requestScrollToItem(it.afterPrepend(added.size, historyHeaderCount()), it.scrollOffset) }
+                    view?.let { placeTranscriptAnchor(it.afterPrepend(added.size, historyHeaderCount()), it.scrollOffset) }
                     if (followOverride == true) tailScroll++
                 }
             } catch (e: CancellationException) {
@@ -987,7 +990,47 @@ internal fun ChatScreen(
         }
     }
 
+    fun jumpTo(edge: TranscriptJump) {
+        if (messages.isEmpty()) return
+        cancelViewportJob()
+        topHistory.explicitTop = if (edge == TranscriptJump.Top) topHistory.start(topHistorySample()) else null
+        followOverride = edge == TranscriptJump.End
+        requestedEdge = edge
+        jumpSerial++
+    }
+
+    val userScroll = remember(topHistory) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    topHistory.explicitTop = null
+                    topHistory.userMotion = topHistory.start(topHistorySample())
+                    if (available.y > 0f) {
+                        followOverride = false
+                        requestedEdge = null
+                        cancelViewportJob()
+                    } else if (followOverride == false) {
+                        // Resume the existing geometric following policy when the user returns to latest.
+                        followOverride = null
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val motion = topHistory.userMotion
+                topHistory.userMotion = null
+                if (source == NestedScrollSource.UserInput && consumed.y != 0f) {
+                    topHistory.claim(motion, topHistorySample(), TranscriptTopIntent.USER_SCROLL,
+                        historyReady, historyBusy, consumed.y)?.let(::loadEarlier)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     fun refreshBranch() {
+        topHistory.reset()
         cancelViewportJob()
         invalidateEarlierReads()
         history = null
@@ -1077,6 +1120,7 @@ internal fun ChatScreen(
                 val anchor = if (followTail) null else viewport()
                 val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
                 val merged = history.mergeFreshTail(page)
+                topHistory.suspendPlacement()
                 history = merged
                 messages.clear()
                 messages += merged.messages
@@ -1086,7 +1130,7 @@ internal fun ChatScreen(
                 if (!restartPendingJumpAfterRowsChange()) {
                     val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
                     if (index >= 0 && anchor != null) {
-                        listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
+                        placeTranscriptAnchor(index + historyHeaderCount(), anchor.scrollOffset)
                     } else {
                         tailScroll++
                     }
@@ -1287,6 +1331,7 @@ internal fun ChatScreen(
                                 val anchorMessage = anchor?.let { messages.getOrNull(it.messageIndex) }
                                 val merged = history.mergeFreshTail(snapshot.page)
                                 invalidateEarlierReads()
+                                topHistory.suspendPlacement()
                                 history = merged
                                 historyReady = true
                                 messages.clear()
@@ -1303,7 +1348,7 @@ internal fun ChatScreen(
                                     } else {
                                         val index = anchorMessage?.let { restoreTranscriptRow(it, messages) } ?: -1
                                         if (index >= 0 && anchor != null) {
-                                            listState.requestScrollToItem(index + historyHeaderCount(), anchor.scrollOffset)
+                                            placeTranscriptAnchor(index + historyHeaderCount(), anchor.scrollOffset)
                                         } else {
                                             tailScroll++
                                         }
@@ -1342,7 +1387,7 @@ internal fun ChatScreen(
         }
     }
 
-    LaunchedEffect(client, session.cwd, session.id, session.archived, branchEpoch, jumpSerial, tailScroll) {
+    LaunchedEffect(client, session.cwd, session.id, session.archived, branchEpoch, topHistory, jumpSerial, tailScroll) {
         val edge = requestedEdge
         val newTail = handledTailScroll != tailScroll
         handledTailScroll = tailScroll
@@ -1355,7 +1400,7 @@ internal fun ChatScreen(
         viewportJob = job
         try {
             if (edge == TranscriptJump.Top) {
-                // This is the top of the currently loaded list, not a history request.
+                // Jump within the loaded list. The separate visit gate may then claim one page.
                 listState.scrollToItem(0)
             } else {
                 val last = messages.lastIndex + historyHeaderCount()
@@ -1366,6 +1411,13 @@ internal fun ChatScreen(
             }
             ensureActive()
             requestedEdge = null
+            if (historyReady) topHistory.markPlaced()
+            if (edge == TranscriptJump.Top) {
+                val motion = topHistory.explicitTop
+                topHistory.explicitTop = null
+                topHistory.claim(motion, topHistorySample(), TranscriptTopIntent.EXPLICIT_TOP,
+                    historyReady, historyBusy)?.let(::loadEarlier)
+            }
         } finally {
             if (viewportJob === job) viewportJob = null
         }
@@ -1411,8 +1463,10 @@ internal fun ChatScreen(
                 ) {
                     if (historyHeaderCount() > 0) {
                         item("earlier-history") {
-                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                TextButton(onClick = ::loadEarlier, enabled = historyReady && !historyBusy) {
+                            val shape = TranscriptHistoryHeaderShape(historyBusy, historyError)
+                            Column(Modifier.fillMaxWidth().onSizeChanged { topHistory.measureHeader(shape, it.width, it.height) },
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                TextButton(onClick = { loadEarlier() }, enabled = historyReady && !historyBusy) {
                                     Text(if (historyBusy) "正在加载较早的消息…" else "加载较早的消息")
                                 }
                                 historyError?.let {
