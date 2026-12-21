@@ -61,7 +61,7 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
       - name: Verify sources without an external default update feed
-        run: ./gradlew --no-daemon --max-workers=2 testDebugUnitTest lintDebug --stacktrace
+        run: ./gradlew --no-daemon --max-workers=1 testDebugUnitTest lintDebug --stacktrace
       - name: Build signed release APK with the existing update feed
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/piweb.keystore
@@ -151,4 +151,13 @@ jobs:
           gh release download "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern pi-web-android-12.apk --dir downloaded
           cmp update/pi-web-android-12.apk downloaded/pi-web-android-12.apk
+          gh release view "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > uploaded-release.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          release = json.loads(Path('uploaded-release.json').read_text())
+          assert release['isDraft'], 'Release must remain a draft until verification finishes'
+          apks = [asset['name'] for asset in release['assets'] if asset['name'].lower().endswith('.apk')]
+          assert apks == ['pi-web-android-12.apk'], 'The update channel requires exactly one APK'
+          PY
           gh release edit "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
