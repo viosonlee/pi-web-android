@@ -26,6 +26,11 @@ import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -101,7 +106,9 @@ private fun ScopedSessionsScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var busy by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
     var rows by remember { mutableStateOf(emptyList<CatalogSession>()) }
     var relaysEnabled by remember { mutableStateOf(false) }
     var relayProbe by remember { mutableStateOf<Any?>(null) }
@@ -152,8 +159,29 @@ private fun ScopedSessionsScreen(
         }
     }
 
+    fun startRefresh() {
+        if (busy || refreshing) return
+        refreshing = true
+        error = null
+        // Enter try/finally immediately, even if a mutation cancels this job in the same UI turn.
+        refreshJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "列表刷新失败，请重试"
+            } finally {
+                refreshing = false
+                refreshJob = null
+            }
+        }
+    }
+
     fun submit(action: suspend () -> Unit) {
         if (busy) return
+        // A background read must not race a mutation and reinstall its older snapshot.
+        refreshJob?.cancel()
         busy = true
         menu = null
         scope.launch { runAction(action) }
@@ -168,25 +196,33 @@ private fun ScopedSessionsScreen(
 
     fun leave() {
         if (busy) return
-        if (selection != null) selection = null else onBack()
+        if (selection != null) selection = null else {
+            refreshJob?.cancel()
+            onBack()
+        }
     }
 
-    LaunchedEffect(Unit) { runAction { refresh() } }
     val lifecycleOwner = LocalView.current.findViewTreeLifecycleOwner()
-    val currentBusy by rememberUpdatedState(busy)
-    LaunchedEffect(lifecycleOwner, section) {
-        val lifecycle = lifecycleOwner?.lifecycle ?: return@LaunchedEffect
+    val latestStartRefresh by rememberUpdatedState(::startRefresh)
+    LaunchedEffect(lifecycleOwner) {
+        val lifecycle = lifecycleOwner?.lifecycle
+        if (lifecycle == null) {
+            latestStartRefresh()
+            return@LaunchedEffect
+        }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                if (!currentBusy) {
-                    busy = true
-                    runAction { refresh() }
+            try {
+                while (true) {
+                    latestStartRefresh()
+                    kotlinx.coroutines.delay(15_000)
                 }
-                kotlinx.coroutines.delay(15_000)
+            } finally {
+                // Finish cancellation before repeatOnLifecycle starts a new foreground refresh.
+                withContext(NonCancellable) { refreshJob?.cancelAndJoin() }
             }
         }
     }
-    BackHandler(enabled = selection != null || busy) { leave() }
+    BackHandler(enabled = selection != null || busy || refreshing) { leave() }
 
     suspend fun executeBatch(action: CatalogBulkAction, targets: List<CatalogSession>) {
         val available = rows.associateBy(CatalogSession::key)
@@ -276,7 +312,7 @@ private fun ScopedSessionsScreen(
         topBar = {
             Column {
                 MobileHeader(project.name, workspace.path, { leave() }) {
-                    ReloadButton(!busy) { submit { refresh() } }
+                    ReloadButton(!busy && !refreshing) { startRefresh() }
                     MoreActions("工作区选项", enabled = !busy) { close ->
                         DropdownMenuItem(text = { Text("工作区信息") }, onClick = { close(); panel("info") })
                         DropdownMenuItem(text = { Text("工作区任务") }, onClick = { close(); panel("tasks") })
@@ -340,7 +376,7 @@ private fun ScopedSessionsScreen(
                         }
                     }
                 }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy || refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
         floatingActionButton = {
@@ -357,7 +393,7 @@ private fun ScopedSessionsScreen(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) } }
-                if (!busy && visible.isEmpty() && error == null) item {
+                if (!busy && !refreshing && visible.isEmpty() && error == null) item {
                     Text(if (section.archived) "暂无已归档会话" else "还没有会话，点下方按钮开始。",
                         modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

@@ -111,9 +111,25 @@ class PiWebClient private constructor(
             method == "DELETE" -> builder.delete()
             else -> builder.method(method, ByteArray(0).toRequestBody(null))
         }
-        http.newCall(builder.build()).execute().use { response ->
-            checkResponse(response)
-            response.body?.string() ?: "{}"
+        suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(builder.build())
+            // Cancellation must interrupt optional catalog reads, not wait for the socket timeout.
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            checkResponse(it)
+                            it.body?.string() ?: "{}"
+                        }
+                    }
+                    if (continuation.isActive) result.fold(continuation::resume, continuation::resumeWithException)
+                }
+            })
         }
     }
 

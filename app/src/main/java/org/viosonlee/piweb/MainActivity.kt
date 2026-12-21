@@ -72,7 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -956,7 +956,10 @@ internal fun ProjectsScreen(
     var draggingProjectId by remember(client) { mutableStateOf<String?>(null) }
     var dragCenter by remember(client) { mutableStateOf(0f) }
     var dragPointer by remember(client) { mutableStateOf(0f) }
+    var dragDirection by remember(client) { mutableStateOf(0f) }
     var orderBeforeDrag by remember(client) { mutableStateOf<List<String>>(emptyList()) }
+    // Updated synchronously by pointer events; persistence must not wait for recomposition.
+    var dragProjectOrder by remember(client) { mutableStateOf<List<String>?>(null) }
     fun saveProjectOrder(ids: List<String>) {
         val normalized = orderedProjectIds(ids, ids)
         savedProjectOrder = normalized
@@ -1016,17 +1019,32 @@ internal fun ProjectsScreen(
     }
     val latestProjectOrder = rememberUpdatedState(orderedGroups.map { it.project.id })
     val latestSaveProjectOrder = rememberUpdatedState<(List<String>) -> Unit> { saveProjectOrder(it) }
-    fun reorderAt(center: Float) {
+    val reorderHysteresis = with(LocalDensity.current) { 8.dp.toPx() }
+    val projectSpacing = with(LocalDensity.current) { 12.dp.toPx() }
+    fun reorderAt(center: Float, direction: Float) {
         val id = draggingProjectId ?: return
-        val current = latestProjectOrder.value
-        val visibleIds = projectListState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
-        val target = current.filter { it in visibleIds }.mapNotNull { key ->
-            projectCenters[key]?.let { key to kotlin.math.abs(it - center) }
-        }.minByOrNull { it.second }?.first ?: return
-        savedProjectOrder = moveProjectId(current, id, current.indexOf(target))
+        val current = dragProjectOrder ?: return
+        val cards = projectListState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+            val key = item.key as? String ?: return@mapNotNull null
+            ProjectDragCard(key, projectListBounds.first + item.offset + item.size / 2f, item.size.toFloat())
+        }
+        // Reconstruct the pending order instead of dropping pointer updates before the next layout.
+        val next = reorderDraggedProject(current, id, center, direction,
+            projectDragCenters(current, cards, projectSpacing), reorderHysteresis)
+        if (next != current) {
+            // Keep the viewport at its index/offset, not anchored to a key that just moved.
+            // Otherwise dragging the first visible card can advance again after every layout.
+            projectListState.requestScrollToItem(projectListState.firstVisibleItemIndex,
+                projectListState.firstVisibleItemScrollOffset)
+            dragProjectOrder = next
+            savedProjectOrder = next
+        }
     }
-    val latestReorderAt = rememberUpdatedState<(Float) -> Unit> { reorderAt(it) }
+    val latestReorderAt = rememberUpdatedState<(Float, Float) -> Unit> { center, direction -> reorderAt(center, direction) }
     val edgeSize = with(LocalDensity.current) { 56.dp.toPx() }
+    LaunchedEffect(draggingProjectId, dragCenter, projectCenters.toMap()) {
+        if (draggingProjectId != null) latestReorderAt.value(dragCenter, dragDirection)
+    }
     LaunchedEffect(client, draggingProjectId) {
         if (draggingProjectId == null) return@LaunchedEffect
         while (true) {
@@ -1037,7 +1055,8 @@ internal fun ProjectsScreen(
             }
             if (direction != 0f) {
                 projectListState.scrollBy(direction * edgeSize / 4)
-                latestReorderAt.value(dragCenter)
+                dragDirection = direction
+                latestReorderAt.value(dragCenter, direction)
             }
             delay(16)
         }
@@ -1141,8 +1160,8 @@ internal fun ProjectsScreen(
             groups.isNotEmpty() -> LazyColumn(
                 state = projectListState,
                 modifier = Modifier.onGloballyPositioned {
-                    val bounds = it.boundsInRoot()
-                    projectListBounds = bounds.top to bounds.bottom
+                    val top = it.positionInRoot().y
+                    projectListBounds = top to top + it.size.height
                 },
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -1151,7 +1170,7 @@ internal fun ProjectsScreen(
                     var handleTop by remember(projectId) { mutableStateOf(0f) }
                     Box(
                         Modifier.fillMaxWidth().zIndex(if (draggingProjectId == projectId) 1f else 0f).onGloballyPositioned {
-                            projectCenters[projectId] = it.boundsInRoot().center.y
+                            projectCenters[projectId] = it.positionInRoot().y + it.size.height / 2f
                         },
                     ) {
                         Card(
@@ -1188,13 +1207,15 @@ internal fun ProjectsScreen(
                                                     },
                                                 )
                                             }
-                                            .onGloballyPositioned { handleTop = it.boundsInRoot().top }
+                                            .onGloballyPositioned { handleTop = it.positionInRoot().y }
                                             .pointerInput(client, projectId) {
                                                 var pointerY = 0f
                                                 var grabOffset = 0f
                                                 detectDragGesturesAfterLongPress(
                                                     onDragStart = { start ->
                                                         orderBeforeDrag = savedProjectOrder
+                                                        dragProjectOrder = latestProjectOrder.value
+                                                        dragDirection = 0f
                                                         draggingProjectId = projectId
                                                         pointerY = handleTop + start.y
                                                         dragPointer = pointerY
@@ -1206,14 +1227,17 @@ internal fun ProjectsScreen(
                                                         pointerY += amount.y
                                                         dragPointer = pointerY
                                                         dragCenter = pointerY - grabOffset
-                                                        latestReorderAt.value(dragCenter)
+                                                        if (amount.y != 0f) dragDirection = amount.y
+                                                        latestReorderAt.value(dragCenter, dragDirection)
                                                     },
                                                     onDragEnd = {
-                                                        latestSaveProjectOrder.value(latestProjectOrder.value)
+                                                        dragProjectOrder?.let { latestSaveProjectOrder.value(it) }
+                                                        dragProjectOrder = null
                                                         draggingProjectId = null
                                                     },
                                                     onDragCancel = {
                                                         savedProjectOrder = orderBeforeDrag
+                                                        dragProjectOrder = null
                                                         draggingProjectId = null
                                                     },
                                                 )

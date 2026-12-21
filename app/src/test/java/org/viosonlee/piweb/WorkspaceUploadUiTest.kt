@@ -79,6 +79,8 @@ class WorkspaceUploadUiTest {
             ui.onNodeWithText("上传", substring = false).performClick()
             await("上传结果")
             await("已保存")
+            // Results arrive per file; the first success does not mean the second upload has finished.
+            await("未保存：同名文件已存在，未覆盖。请更换文件名。")
             ui.onNodeWithText("未保存：同名文件已存在，未覆盖。请更换文件名。").assertExists()
             ui.onNodeWithText("完成").performClick()
             await("已保存 1 / 2 个文件")

@@ -47,12 +47,33 @@ private fun verifiedParentByChild(rows: List<CatalogSession>): Map<CatalogSessio
     val byPath = rows.mapNotNull { row ->
         normalizeSessionPath(row.info.path)?.let { it to row }
     }.groupBy({ it.first }, { it.second })
-    return rows.mapNotNull { row ->
+    val parentByChild = rows.mapNotNull { row ->
         if (!row.agentSubsession) return@mapNotNull null
         val parentPath = normalizeSessionPath(row.parentSessionPath) ?: return@mapNotNull null
         val parent = byPath[parentPath]?.singleOrNull() ?: return@mapNotNull null
         if (parent.key == row.key) null else row.key to parent.key
     }.toMap()
+
+    val completed = mutableSetOf<CatalogSessionKey>()
+    val cyclicKeys = mutableSetOf<CatalogSessionKey>()
+    parentByChild.keys.forEach { start ->
+        val path = mutableListOf<CatalogSessionKey>()
+        val indexByKey = mutableMapOf<CatalogSessionKey, Int>()
+        var current: CatalogSessionKey? = start
+        while (current != null && current !in completed) {
+            val cycleStart = indexByKey[current]
+            if (cycleStart != null) {
+                cyclicKeys.addAll(path.subList(cycleStart, path.size))
+                break
+            }
+            indexByKey[current] = path.size
+            path += current
+            current = parentByChild[current]
+        }
+        completed.addAll(path)
+    }
+    // Only cycle members become roots; descendants keep their safe, collapsible ownership.
+    return parentByChild.filterKeys { it !in cyclicKeys }
 }
 
 private fun normalizeSessionPath(path: String?): String? =
