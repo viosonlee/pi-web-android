@@ -1,0 +1,154 @@
+name: Verify and publish Android update
+
+on:
+  push:
+    branches:
+      - test/update-v0.3.5
+    tags:
+      - v0.3.5-12
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-update-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UPDATE_TAG: v0.3.5-12
+  UPDATE_FEED: https://api.github.com/repos/viosonlee/pi-web-android/releases/latest
+  # v0.3.4-11 の証明書を使い、別系統のローカル鍵は使わない。
+  UPDATE_CERT_SHA256: 9a38ebb9b6e78511f901552c615dd5d13ed4781a4399961c1dc9c42965e5fbe6
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Check existing signing Secrets and certificate
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Existing signing Secret $name is missing; no update will be published."
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ]
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/piweb.keystore"
+          keytool -exportcert -keystore "$RUNNER_TEMP/piweb.keystore" -alias piweb \
+            -storepass:env KEYSTORE_PASSWORD -file "$RUNNER_TEMP/update-cert.der"
+          actual=$(sha256sum "$RUNNER_TEMP/update-cert.der" | cut -d ' ' -f 1)
+          if [ "$actual" != "$UPDATE_CERT_SHA256" ]; then
+            echo "::error::Signing certificate differs from the existing update channel; no update will be published."
+            exit 1
+          fi
+          echo "Signing certificate matches the existing v0.3.4-11 channel."
+      - uses: android-actions/setup-android@v3
+      - name: Install pinned Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify sources without an external default update feed
+        run: ./gradlew --no-daemon --max-workers=2 testDebugUnitTest lintDebug --stacktrace
+      - name: Build signed release APK with the existing update feed
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/piweb.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: piweb
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon --max-workers=2 assembleRelease \
+            -PpiwebUpdateFeedUrl="$UPDATE_FEED" --stacktrace
+      - name: Verify signed artifact and generate update metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/update-channel"
+          python3 tools/stage-update.py app/build/outputs/apk/release/app-release.apk \
+            "$RUNNER_TEMP/update-channel" --cert-sha256 "$UPDATE_CERT_SHA256" \
+            --https-base "https://github.com/$GITHUB_REPOSITORY/releases/download/$UPDATE_TAG" \
+            --notes "修复会话父子分组与折叠、项目拖拽排序及松手保存；后台刷新不再阻塞导航和返回，改善模型搜索与底部入口。"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'update-channel' / 'pi-web-updates'
+          data = json.loads((root / 'latest.json').read_text())
+          assert data['tag_name'] == os.environ['UPDATE_TAG'], 'Unexpected APK version'
+          assert data['certificate_sha256'] == os.environ['UPDATE_CERT_SHA256']
+          assert [a['name'] for a in data['assets']] == ['pi-web-android-12.apk']
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-android-update-12
+          path: ${{ runner.temp }}/update-channel/pi-web-updates/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove temporary signing files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/piweb.keystore" "$RUNNER_TEMP/update-cert.der"
+
+  publish:
+    if: github.ref == 'refs/tags/v0.3.5-12'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-android-update-12
+          path: update
+      - name: Recheck payload and channel version
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, urllib.request
+          from pathlib import Path
+          data = json.loads(Path('update/latest.json').read_text())
+          apk = Path('update/pi-web-android-12.apk')
+          assert data['tag_name'] == os.environ['UPDATE_TAG']
+          assert data['certificate_sha256'] == os.environ['UPDATE_CERT_SHA256']
+          assert data['assets'][0]['digest'] == 'sha256:' + hashlib.sha256(apk.read_bytes()).hexdigest()
+          request = urllib.request.Request(os.environ['UPDATE_FEED'], headers={'User-Agent': 'pi-web-android-release'})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              current = json.load(response)
+          match = re.fullmatch(r'v\d+(?:\.\d+)+-(\d+)', current['tag_name'])
+          assert match and int(match[1]) < 12, 'Do not replace an equal or newer update'
+          Path('update/notes.txt').write_text(data['body'] + '\n', encoding='utf-8')
+          PY
+      - name: Upload, download and verify before making the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 失敗した前回の下書きだけを再利用し、公開済みリリースは変更しない。
+          if gh release view "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft > existing-release.json; then
+            python3 - <<'PY'
+          import json
+          from pathlib import Path
+          assert json.loads(Path('existing-release.json').read_text())['isDraft'], 'Release is already public'
+          PY
+            gh release edit "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "PI WEB Android 0.3.5" --notes-file update/notes.txt
+          else
+            gh release create "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --draft --title "PI WEB Android 0.3.5" --notes-file update/notes.txt
+          fi
+          gh release upload "$UPDATE_TAG" update/pi-web-android-12.apk --repo "$GITHUB_REPOSITORY" --clobber
+          gh release download "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern pi-web-android-12.apk --dir downloaded
+          cmp update/pi-web-android-12.apk downloaded/pi-web-android-12.apk
+          gh release edit "$UPDATE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
