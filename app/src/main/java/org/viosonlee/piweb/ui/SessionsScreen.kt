@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -298,6 +299,13 @@ private fun ScopedSessionsScreen(
     val groupCounts = agentChildCounts(orderedRows)
     val parentTitles = agentParentTitles(orderedRows)
     val visible = visibleCatalogRows(orderedRows, expandedGroups)
+    var query by remember(section) { mutableStateOf("") }
+    val normalizedQuery = query.trim().lowercase()
+    val searchableRows = if (normalizedQuery.isBlank()) visible else visibleCatalogRows(orderedRows, groupCounts.keys)
+    val filteredVisible = if (normalizedQuery.isBlank()) visible else searchableRows.filter { row ->
+        listOfNotNull(row.info.title, row.info.name, row.info.cwd, parentTitles[row.key])
+            .any { it.lowercase().contains(normalizedQuery) }
+    }
     val observedUnread = unread
     val visibleUnreadCount = if (section.archived) 0 else visible.count { it.key in observedUnread?.completionOrders.orEmpty() }
     val currentSelection = selection
@@ -313,6 +321,20 @@ private fun ScopedSessionsScreen(
             Column {
                 MobileHeader(project.name, workspace.path, { leave() }) {
                     ReloadButton(!busy && !refreshing) { startRefresh() }
+                }
+                Text("会话目录", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(start = 20.dp, top = 2.dp, bottom = 8.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it }, enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).then(
+                            if (rename != null) Modifier.clearAndSetSemantics {} else Modifier
+                        ), singleLine = true,
+                        placeholder = { Text("搜索会话") }, leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                        trailingIcon = if (query.isNotEmpty()) ({
+                            IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "清除搜索") }
+                        }) else null,
+                    )
                     MoreActions("工作区选项", enabled = !busy) { close ->
                         DropdownMenuItem(text = { Text("工作区信息") }, onClick = { close(); panel("info") })
                         DropdownMenuItem(text = { Text("工作区任务") }, onClick = { close(); panel("tasks") })
@@ -321,24 +343,11 @@ private fun ScopedSessionsScreen(
                         DropdownMenuItem(text = { Text("应用更新") }, onClick = { close(); onUpdates() })
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    FilledTonalButton(enabled = !busy, onClick = onOpenFiles, modifier = Modifier.weight(1f)) { Text("文件", maxLines = 1) }
-                    FilledTonalButton(enabled = !busy, onClick = onOpenTerminal, modifier = Modifier.weight(1f)) { Text("终端", maxLines = 1) }
-                    onOpenGit?.let { action ->
-                        FilledTonalButton(enabled = !busy, onClick = action, modifier = Modifier.weight(1f)) { Text("Git", maxLines = 1) }
-                    }
-                }
                 TabRow(selectedTabIndex = section.ordinal) {
                     CatalogSection.entries.forEach { tab ->
                         Tab(selected = section == tab, enabled = !busy, onClick = {
                             if (section != tab) {
-                                onSection(tab)
-                                menu = null
-                                selection = null
-                                expandedGroups = emptySet()
+                                onSection(tab); menu = null; selection = null; expandedGroups = emptySet(); query = ""
                             }
                         }, text = {
                             Text(if (tab.archived) "已归档" else if (visibleUnreadCount > 0) "会话 · 未读 $visibleUnreadCount" else "会话")
@@ -346,31 +355,24 @@ private fun ScopedSessionsScreen(
                     }
                 }
                 if (visible.isNotEmpty() || currentSelection != null) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         TextButton(enabled = !busy, onClick = {
                             menu = null
                             selection = if (currentSelection == null) CatalogSelection(section) else null
                         }) { Text(if (currentSelection == null) "批量选择" else "退出选择") }
                         if (currentSelection != null) TextButton(enabled = !busy, onClick = {
-                            selection = if (chosenRows.isEmpty()) currentSelection.selectAll(visible)
+                            selection = if (chosenRows.isEmpty()) currentSelection.selectAll(filteredVisible)
                             else currentSelection.copy(keys = emptySet())
                         }) { Text(if (chosenRows.isEmpty()) "全选" else "清空（${chosenRows.size}）") }
                     }
-                    if (currentSelection != null) Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    if (currentSelection != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (section.archived) OutlinedButton(enabled = !busy && deleteTargets.isNotEmpty(),
                             onClick = { toDelete = deleteTargets }) { Text("永久删除（${deleteTargets.size}）") }
                         else {
                             OutlinedButton(enabled = !busy && archiveTargets.isNotEmpty(),
-                                onClick = { submit { executeBatch(CatalogBulkAction.ARCHIVE, archiveTargets) } }) {
-                                Text("归档（${archiveTargets.size}）")
-                            }
+                                onClick = { submit { executeBatch(CatalogBulkAction.ARCHIVE, archiveTargets) } }) { Text("归档（${archiveTargets.size}）") }
                             if (observedUnread != null) OutlinedButton(enabled = !busy && readTargets.isNotEmpty(),
                                 onClick = { submit { markRead(readTargets, observedUnread) } }) { Text("标为已读") }
                         }
@@ -379,25 +381,39 @@ private fun ScopedSessionsScreen(
                 if (busy || refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
-        floatingActionButton = {
-            if (!section.archived && !busy && currentSelection == null) ExtendedFloatingActionButton(
-                text = { Text("新建会话") }, icon = { Icon(Icons.Rounded.Add, null) },
-                onClick = { submit { onOpenSession(client.startSession(workspace.path)) } },
-            )
+        bottomBar = {
+            Column {
+                if (!section.archived && !busy && currentSelection == null) {
+                    Button(onClick = { submit { onOpenSession(client.startSession(workspace.path)) } },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 52.dp)) {
+                        Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(8.dp)); Text("新建会话")
+                    }
+                }
+                NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                    NavigationBarItem(selected = false, enabled = !busy, onClick = onOpenFiles,
+                        icon = { Text("文件", style = MaterialTheme.typography.labelSmall) }, label = { Text("文件") })
+                    NavigationBarItem(selected = false, enabled = !busy, onClick = onOpenTerminal,
+                        icon = { Text("终端", style = MaterialTheme.typography.labelSmall) }, label = { Text("终端") })
+                    if (onOpenGit != null) NavigationBarItem(selected = false, enabled = !busy, onClick = onOpenGit,
+                        icon = { Text("Git", style = MaterialTheme.typography.labelSmall) }, label = { Text("Git") })
+                    NavigationBarItem(selected = true, enabled = true, onClick = {},
+                        icon = { Icon(Icons.Rounded.Notifications, "会话导航") }, label = null)
+                }
+            }
         },
     ) { insets ->
         key(section) {
             LazyColumn(
                 Modifier.fillMaxSize().padding(insets),
-                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) } }
-                if (!busy && !refreshing && visible.isEmpty() && error == null) item {
-                    Text(if (section.archived) "暂无已归档会话" else "还没有会话，点下方按钮开始。",
+                if (!busy && !refreshing && filteredVisible.isEmpty() && error == null) item {
+                    Text(if (normalizedQuery.isNotBlank()) "没有匹配的会话" else if (section.archived) "暂无已归档会话" else "还没有会话，点下方按钮开始。",
                         modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                items(visible, key = { "${it.key.cwd}\u0000${it.key.id}" }) { row ->
+                items(filteredVisible, key = { "${it.key.cwd}\u0000${it.key.id}" }) { row ->
                     val session = row.info
                     val selected = row.key in currentSelection?.keys.orEmpty()
                     val isPinned = row.canPin && session.id in pins?.ids.orEmpty()

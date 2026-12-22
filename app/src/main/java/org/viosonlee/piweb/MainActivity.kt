@@ -29,6 +29,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.AlertDialog
@@ -2150,20 +2152,14 @@ internal fun ChatScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         MobileHeader(title, listOfNotNull(
-            if (status.isBashRunning) "Shell 运行中" else if (status.isStreaming) "运行中" else null, status.modelLabel, status.thinkingLevel,
+            if (status.isBashRunning) "Shell 执行中" else if (status.isStreaming) "Agent 正在运行" else null,
+            if (status.isCompacting) "整理上下文" else null,
         ).joinToString(" · "), onBack) {
             IconButton(enabled = messages.isNotEmpty(), onClick = { jumpTo(TranscriptJump.Top) }) {
                 Icon(Icons.Rounded.KeyboardArrowUp, "跳到已加载历史顶部")
             }
             IconButton(enabled = messages.isNotEmpty(), onClick = { jumpTo(TranscriptJump.End) }) {
                 Icon(Icons.Rounded.KeyboardArrowDown, "跳到最新消息")
-            }
-            if (!session.archived && (status.isStreaming || status.isBashRunning || status.isCompacting || status.pendingMessageCount > 0)) {
-                TextButton(onClick = {
-                    scope.launch {
-                        runCatching { client.abort(session) }.onSuccess { watch?.cancel() }.onFailure { error = it.message }
-                    }
-                }) { Text("停止", color = MaterialTheme.colorScheme.error) }
             }
             if (session.archived) ReloadButton(reload = ::reloadArchived)
             else MoreActions("会话选项") { close ->
@@ -2202,7 +2198,7 @@ internal fun ChatScreen(
                     items(messages) { message ->
                         val record = message.privateRecord
                         if (record != null) PrivateCard(client,workspace,session,record)
-                        else MessageBubble(message, client, session)
+                        else MessageBubble(message, client, session, status.isStreaming)
                     }
                 }
                 if (!session.archived) Column(Modifier.fillMaxWidth().heightIn(max = this@BoxWithConstraints.maxHeight * 0.60f)
@@ -2346,25 +2342,70 @@ internal fun ChatScreen(
                 },
             )
         }
+        val active = status.isStreaming || status.isBashRunning || status.isCompacting || status.pendingMessageCount > 0
+        if (active || sending || attachmentReading) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (sending || attachmentReading || status.isStreaming || status.isBashRunning) {
+                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                }
+                Text(
+                    when {
+                        attachmentReading -> readProgress.ifBlank { "正在读取附件…" }
+                        sending -> "正在发送…"
+                        status.isBashRunning -> "Shell 运行中"
+                        status.isStreaming -> "正在生成 · ${if (follow) "后续排队" else "允许插话"}"
+                        status.isCompacting -> "正在整理上下文"
+                        else -> "有待处理消息"
+                    },
+                    Modifier.weight(1f).padding(start = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (active && !sending) TextButton(onClick = {
+                    scope.launch {
+                        runCatching { client.abort(session) }.onSuccess { watch?.cancel() }.onFailure { error = it.message }
+                    }
+                }) { Text("停止", color = MaterialTheme.colorScheme.error) }
+            }
+        }
         QueueBar(client, session, status, follow, { follow = it }, { status = it },
             { draft = if (draft.isBlank()) it else "$it\n$draft" }, { error = it })
-        if (attachmentReading) Text(readProgress)
         val folderMode = saveImages || attachments.any { !it.isInlineImage }
         if (attachments.isNotEmpty()) {
-            Column(Modifier.heightIn(max = 160.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                attachments.forEachIndexed { i, pending ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SingleTitle("附件 · ${pending.name}", modifier = Modifier.weight(1f).padding(start = 16.dp))
-                        TextButton(enabled = !sending && !attachmentReading, onClick = {
-                            attachments = attachments.filterIndexed { index, _ -> index != i }
-                        }) { Text("移除") }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    attachments.forEachIndexed { i, pending ->
+                        Surface(color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(50), modifier = Modifier.heightIn(min = 34.dp)) {
+                            Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Info,
+                                    null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                Text(pending.name, Modifier.padding(horizontal = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                IconButton(enabled = !sending && !attachmentReading,
+                                    onClick = { attachments = attachments.filterIndexed { index, _ -> index != i } },
+                                    modifier = Modifier.size(30.dp)) {
+                                    Icon(Icons.Rounded.Close, "移除附件 ${pending.name}", Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
-                TextButton(enabled = attachments.all { it.isInlineImage }, onClick = { saveImages = !saveImages }) {
-                    Text(if (folderMode) "保存到工作区后引用" else "内联图片")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = attachments.all { it.isInlineImage }, onClick = { saveImages = !saveImages }) {
+                        Text(if (folderMode) "保存到工作区后引用" else "内联图片")
+                    }
+                    if (folderMode) OutlinedTextField(folder, { folder = it }, singleLine = true,
+                        modifier = Modifier.weight(1f), label = { Text("保存目录（留空使用服务器默认）") })
                 }
-                if (folderMode) OutlinedTextField(folder, { folder = it }, singleLine = true,
-                    label = { Text("保存目录（留空使用服务器默认）") })
             }
         }
         if (attachments.isEmpty() && isShellInput(draft)) {
@@ -2624,16 +2665,24 @@ internal fun appendDelta(
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage, client: PiWebClient, session: SessionInfo) {
+private fun MessageBubble(message: ChatMessage, client: PiWebClient, session: SessionInfo, isStreaming: Boolean) {
     val isUser = message.role == "user"
+    val roleLabel = when (message.role) {
+        "assistant" -> "Pi"
+        "custom" -> message.customLabel ?: "插件消息"
+        "toolResult", "tool" -> "工具"
+        else -> message.role
+    }
     if (isUser) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
-                modifier = Modifier.widthIn(max = maxWidth * 0.85f),
+                modifier = Modifier.widthIn(max = maxWidth * 0.86f),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+                    Text("你", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary)
                     for (part in message.parts) {
                         if (part.kind == PartKind.IMAGE) SessionImagePart(client, session, part.image)
                         else MarkdownText(part.text)
@@ -2643,64 +2692,62 @@ private fun MessageBubble(message: ChatMessage, client: PiWebClient, session: Se
         }
         return
     }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        SingleTitle(
-            when (message.role) {
-                "assistant" -> "Pi"
-                "custom" -> message.customLabel ?: "插件消息"
-                "toolResult", "tool" -> "工具"
-                else -> message.role
-            },
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(bottom = 2.dp),
-        )
-        for (part in message.parts) {
-            when (part.kind) {
-                PartKind.IMAGE -> SessionImagePart(client, session, part.image)
-                PartKind.THINKING -> Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                ) {
-                    Text(
-                        part.text,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-                PartKind.TOOL_CALL, PartKind.TOOL_RESULT -> Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            part.toolName ?: "tool",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                        var expanded by remember { mutableStateOf(false) }
-                        Text(
-                            part.text,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (expanded) Int.MAX_VALUE else 6,
-                            modifier = Modifier.clickable { expanded = !expanded },
-                        )
-                        if (!expanded && part.text.lines().size > 6) {
-                            Text("展开全部", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-                else -> MarkdownText(part.text)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(roleLabel, style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                if (message.role == "assistant" && isStreaming && message.streamId != null) Text("处理中", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary)
             }
+            for ((index, part) in message.parts.withIndex()) {
+                when (part.kind) {
+                    PartKind.IMAGE -> SessionImagePart(client, session, part.image)
+                    PartKind.THINKING -> DisclosurePart(
+                        "思考${if (part.text.isBlank()) "" else " · ${part.text.lineSequence().firstOrNull().orEmpty().take(42)}"}",
+                        part.text, Icons.Rounded.Info,
+                        "thinking-${message.entryId ?: message.streamId}-$index",
+                    )
+                    PartKind.TOOL_CALL, PartKind.TOOL_RESULT -> DisclosurePart(
+                        "${if (part.kind == PartKind.TOOL_CALL) "调用" else "结果"} · ${part.toolName ?: "工具"}",
+                        part.text,
+                        Icons.Rounded.Build,
+                        "tool-${message.entryId ?: message.streamId}-$index",
+                    )
+                    else -> MarkdownText(part.text)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DisclosurePart(label: String, text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, key: String) {
+    var expanded by remember(key) { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(top = 7.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column {
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.secondary)
+                Text(label, Modifier.weight(1f).padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    if (expanded) "收起" else "展开", Modifier.size(19.dp))
+            }
+            if (expanded) Text(text.ifBlank { "暂无内容" }, fontSize = 12.sp, lineHeight = 17.sp,
+                fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp))
         }
     }
 }
